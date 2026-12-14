@@ -8,6 +8,8 @@ import { buildBuyInstructions } from "../chain/meteora";
 import type { Config } from "../core/config";
 import { big, type Db } from "../db/db";
 import { getLaunch, launchTotals, walletLedger } from "../ledger/ledger";
+import { parseThrowInput } from "../throws/input";
+import { launchSetup, nextThrowStep, prepareThrow, submitThrow, throwTerms } from "../throws/service";
 
 const s = (v: bigint) => v.toString();
 
@@ -31,6 +33,8 @@ async function summary(db: Db, id: string) {
     deadline: new Date(l.deadline).toISOString(), createdAt: new Date(l.created_at).toISOString(),
     targetLamports: l.target_lamports, selloutLamports: l.sellout_lamports, poolFeeBps: l.pool_fee_bps,
     reserveLamports: l.reserve_lamports,
+    description: l.description ?? "", website: l.website ?? null, xUrl: l.x_url ?? null,
+    image: l.image_id ? `/api/images/${l.image_id}` : null, creator: l.creator ?? null,
     raisedLamports: s(t.principalLamports), paidLamports: s(t.buysLamports - t.sellsLamports),
     buyers: t.buyers, swaps: t.swapCount, frozenAccounts: Number(frozen.rows[0]?.n ?? 0),
     addresses: {
@@ -51,9 +55,27 @@ async function summary(db: Db, id: string) {
   };
 }
 
-/** Read-only public API behind the status page. The single write-free POST builds an unsigned buy transaction. */
+/** Lets `max` calls through per key in any `windowMs`; the rest are told to wait. In memory: it resets on restart, which is fine. */
+export function rateLimiter(max: number, windowMs: number): (key: string, now?: number) => boolean {
+  const hits = new Map<string, number[]>();
+  return (key, now = Date.now()) => {
+    const recent = (hits.get(key) ?? []).filter((t) => now - t < windowMs);
+    if (recent.length >= max) { hits.set(key, recent); return false; }
+    recent.push(now);
+    hits.set(key, recent);
+    if (hits.size > 5_000) for (const [k, v] of hits) if (v.every((t) => now - t >= windowMs)) hits.delete(k);
+    return true;
+  };
+}
+
+/**
+ * The public API behind the site. It reads the ledger, builds unsigned
+ * transactions for a visitor's own wallet to sign, and relays the ones a
+ * creator signed to open a throw. It holds no key that can move funds.
+ */
 export async function buildServer(db: Db, cfg: Config, conn?: Connection): Promise<FastifyInstance> {
-  const app = Fastify({ logger: false });
+  // Behind the host's reverse proxy the client address is in X-Forwarded-For.
+  const app = Fastify({ logger: false, trustProxy: true });
   await app.register(cors, { origin: true });
 
   app.setErrorHandler((err, _req, reply) => {
@@ -75,7 +97,80 @@ export async function buildServer(db: Db, cfg: Config, conn?: Connection): Promi
   app.get("/api/config", async () => {
     const mint = cfg.PLATFORM_TOKEN_MINT?.trim();
     const ticker = cfg.PLATFORM_TOKEN_TICKER?.trim().replace(/^\$/, "").toUpperCase();
-    return { cluster: cfg.CLUSTER, platformToken: mint ? { mint, ticker: ticker || null } : null };
+    return {
+      cluster: cfg.CLUSTER, platformToken: mint ? { mint, ticker: ticker || null } : null,
+      launch: {
+        enabled: launchOff() === null, reason: launchOff(), durationMinutes: cfg.THROW_DURATION_MINUTES, poolFeeBps: cfg.POOL_FEE_BPS,
+      },
+    };
+  });
+
+  // ---------------------------------------------------------------- opening a throw
+
+  const setup = launchSetup(cfg);
+  /** Why a visitor cannot open a throw right now, or null when they can. */
+  const launchOff = (): "demo" | "setup" | null => (!conn ? "demo" : !setup ? "setup" : null);
+  const chain = (): Connection => {
+    const off = launchOff();
+    if (off === "demo") throw new Error("Launching is off in the demo.");
+    if (off === "setup") throw new Error("Launching is not switched on yet.");
+    return conn!;
+  };
+  const perVisitor = rateLimiter(6, 10 * 60_000);
+  const overall = rateLimiter(120, 10 * 60_000);
+
+  /** The target and costs a throw opened right now would get. */
+  app.get("/api/throws/terms", async (_req, reply) => {
+    const t = await throwTerms(chain(), cfg);
+    return reply.header("cache-control", "no-store").send({
+      targetLamports: s(t.targetLamports), selloutLamports: s(t.shape.selloutLamports), bondLamports: s(t.bondLamports),
+      durationMinutes: cfg.THROW_DURATION_MINUTES, poolFeeBps: cfg.POOL_FEE_BPS,
+    });
+  });
+
+  /** Stores the coin's details and image, and returns the transactions the creator's wallet signs. */
+  app.post<{ Body: Record<string, unknown> }>("/api/throws", { bodyLimit: 3_200_000 }, async (req) => {
+    const c = chain();
+    const input = parseThrowInput(req.body);
+    if (!perVisitor(req.ip) || !overall("all")) throw new Error("Too many throws started from here. Wait a few minutes and try again.");
+    return prepareThrow(db, c, cfg, input);
+  });
+
+  /** Takes the signed transactions back, sends them, checks the result on chain and lists the throw. */
+  app.post<{ Params: { id: string }; Body: { transactions?: unknown } }>("/api/throws/:id/submit", async (req) => {
+    const txs = Array.isArray(req.body?.transactions) ? req.body.transactions.map(String) : [];
+    if (!txs.length) throw new Error("No signed transaction was sent.");
+    return submitThrow(db, chain(), cfg, req.params.id, txs);
+  });
+
+  /** Picks a half-finished throw up again: what is left to sign, if anything. */
+  app.post<{ Params: { id: string } }>("/api/throws/:id/next", async (req) => nextThrowStep(db, chain(), cfg, req.params.id));
+
+  /** A coin image, straight from our database. Its id is a hash of its bytes, so it never changes. */
+  app.get<{ Params: { id: string } }>("/api/images/:id", async (req, reply) => {
+    const r = /^[0-9a-f]{40}$/.test(req.params.id)
+      ? await db.query<{ mime: string; bytes: Uint8Array }>(`SELECT mime, bytes FROM images WHERE id=$1`, [req.params.id])
+      : { rows: [] };
+    const img = r.rows[0];
+    if (!img) return reply.status(404).send({ error: "not found" });
+    return reply
+      .header("content-type", img.mime)
+      .header("cache-control", "public, max-age=31536000, immutable")
+      .header("x-content-type-options", "nosniff")
+      .header("content-security-policy", "default-src 'none'; sandbox")
+      .header("cross-origin-resource-policy", "cross-origin")
+      .send(Buffer.from(img.bytes));
+  });
+
+  /** pump.fun-style metadata for the real coin, built from what the creator entered. */
+  app.get<{ Params: { id: string } }>("/api/launches/:id/coin.json", async (req) => {
+    const l = await getLaunch(db, req.params.id);
+    return {
+      name: l.name, symbol: l.symbol, description: l.description ?? "",
+      image: l.image_id ? `${cfg.PUBLIC_BASE_URL}/api/images/${l.image_id}` : undefined,
+      showName: true, createdOn: cfg.PUBLIC_BASE_URL,
+      twitter: l.x_url ?? undefined, website: l.website ?? undefined,
+    };
   });
 
   app.get("/api/launches", async () => {

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { BuyPanel } from "./BuyPanel";
 import {
-  Addr, Chip, countdown, Icon, Link, Meter, pct, sol, STATUS, tokens, useNow, usePoll, when,
+  Addr, Chip, CoinMark, countdown, Icon, Link, Meter, pct, sol, STATUS, tokens, useNow, usePoll, when,
   type IconName, type LedgerRow, type Launch, type SwapRow, type TxRow,
 } from "./lib";
 
@@ -165,9 +165,20 @@ export function LaunchPage({ id }: { id: string }) {
       <div className="page-head">
         <Link to="/" className="crumb">← All throws</Link>
         <div className="row">
+          {l.image && <CoinMark symbol={l.symbol} image={l.image} size="lg" />}
           <h1>{l.name}</h1><span className="sym">{l.symbol}</span><Chip status={l.status} />
         </div>
         <p className="muted" style={{ marginTop: 8 }}>{meta.blurb}</p>
+        {(l.description || l.website || l.xUrl) && (
+          <div className="about-coin">
+            {l.description && <p>{l.description}</p>}
+            <div className="links">
+              {l.website && <a href={l.website} target="_blank" rel="noreferrer nofollow ugc"><Icon name="globe" />{new URL(l.website).hostname.replace(/^www\./, "")}</a>}
+              {l.xUrl && <a href={l.xUrl} target="_blank" rel="noreferrer nofollow ugc"><Icon name="ext" />X</a>}
+            </div>
+            <span className="by">Text and links are the creator's own and are not checked.</span>
+          </div>
+        )}
       </div>
 
       {!linked && (
@@ -220,6 +231,7 @@ export function LaunchPage({ id }: { id: string }) {
               <div><span className="k">Multisig (Squads)</span><span className="v"><Addr value={A.multisig} linked={linked} /></span></div>
               <div><span className="k">Placeholder token</span><span className="v"><Addr value={A.placeholderMint} linked={linked} /></span></div>
               <div><span className="k">Lock authority</span><span className="v"><Addr value={A.freezer} linked={linked} /></span></div>
+              {l.creator && <div><span className="k">Opened by</span><span className="v"><Addr value={l.creator} linked={linked} /></span></div>}
               {l.realCoin && <div><span className="k">Real coin ({l.realCoin.symbol})</span><span className="v"><Addr value={l.realCoin.mint} linked={linked} /></span></div>}
               {l.withdrawSignature && <div><span className="k">Withdrawal</span><span className="v"><Addr value={l.withdrawSignature} kind="tx" linked={linked} /></span></div>}
               {l.launchSignature && <div><span className="k">pump.fun launch</span><span className="v"><Addr value={l.launchSignature} kind="tx" linked={linked} /></span></div>}

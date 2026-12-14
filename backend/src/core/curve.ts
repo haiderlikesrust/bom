@@ -147,6 +147,13 @@ export function poolPrincipalAfter(shape: PoolShape, sold: bigint): bigint {
   return num / den;
 }
 
+/** "1.5" SOL -> lamports, without floats. */
+export function solToLamports(v: string): bigint {
+  const m = /^(\d+)(?:\.(\d{1,9}))?$/.exec(v.trim());
+  if (!m) throw new Error(`not a SOL amount: ${v}`);
+  return BigInt(m[1]!) * LAMPORTS_PER_SOL + BigInt((m[2] ?? "").padEnd(9, "0"));
+}
+
 export function lamportsToSol(l: bigint, dp = 4): string {
   const neg = l < 0n;
   const v = neg ? -l : l;

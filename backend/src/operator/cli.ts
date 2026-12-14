@@ -4,7 +4,7 @@ import { PublicKey, type Signer } from "@solana/web3.js";
 import { Command } from "commander";
 import { loadKeypair } from "../chain/keys";
 import { createPresalePool, fetchPool, PLACEHOLDER_DECIMALS, positionWithdrawable, withdrawInstructions } from "../chain/meteora";
-import { fetchPumpQuote, launchInstructions, migrateInstruction } from "../chain/pump";
+import { fetchPumpQuote, launchInstructions, migrateInstruction, presaleTargetLamports } from "../chain/pump";
 import { submit } from "../chain/send";
 import { createMultisigInstructions, ephemeralSignerPda, nextTransactionIndex } from "../chain/squads";
 import { proposePayoutBatch, SquadsPayoutExecutor, type SquadsCtx, type TokenAsset } from "../chain/squadsPayout";
@@ -33,7 +33,7 @@ function squadsCtx(c: Ctx): SquadsCtx {
 /** What the presale must collect: pump.fun's live price for the whole curve, plus launch costs and a margin. */
 async function presaleTarget(c: Ctx, fixedCosts: string, marginBps: string) {
   const quote = await fetchPumpQuote(c.conn);
-  const target = quote.totalCostLamports + solToLamports(fixedCosts) + feeLamports(quote.curveCostLamports, BigInt(marginBps));
+  const target = presaleTargetLamports(quote, solToLamports(fixedCosts), BigInt(marginBps));
   return { quote, target };
 }
 
@@ -78,20 +78,20 @@ program.command("multisig:create").description("create the custody multisig: vot
 
 program.command("launch:create").description("create the placeholder token and the single-sided Meteora pool, and register the launch")
   .requiredOption("--id <slug>").requiredOption("--name <name>").requiredOption("--symbol <symbol>")
-  .requiredOption("--deadline <iso>", "ISO 8601 deadline, e.g. 2027-01-31T18:00:00Z")
+  .option("--deadline <iso>", "ISO 8601 deadline; by default the standard throw length from now")
   .option("--reserve <sol>", "operator reserve already sent to the vault", "0")
-  .option("--fixed-costs <sol>", "launch-time rent and tips", "0.1")
-  .option("--margin-bps <bps>", "margin on the curve cost", "20")
+  .option("--fixed-costs <sol>", "launch-time rent and tips")
+  .option("--margin-bps <bps>", "margin on the curve cost")
   .option("--simulate", SIM)
   .action(async (o) => {
     const c = await openCtx();
     const d = deployer(c.cfg);
     const { multisigPda, vault } = multisigOf(c.cfg);
     const fz = freezer(c.cfg).publicKey;
-    const deadline = new Date(o.deadline);
+    const deadline = o.deadline ? new Date(o.deadline) : new Date(Date.now() + c.cfg.THROW_DURATION_MINUTES * 60_000);
     if (Number.isNaN(deadline.getTime()) || deadline.getTime() <= Date.now()) throw new Error("deadline must be a future ISO date");
 
-    const { quote, target } = await presaleTarget(c, o.fixedCosts, o.marginBps);
+    const { quote, target } = await presaleTarget(c, o.fixedCosts ?? c.cfg.LAUNCH_FIXED_COSTS_SOL, o.marginBps ?? String(c.cfg.LAUNCH_MARGIN_BPS));
     // 0.2% headroom above the target, so success never depends on someone buying the last dust of the range.
     const shape = poolShape(quote.curve, target + feeLamports(target, 20n));
     const mint = stableKeypair(`${o.id}-placeholder-mint`);
@@ -228,10 +228,15 @@ program.command("settle:propose").description("reconcile against the pool, then 
   });
 
 program.command("launch:propose").description("success path: propose create + buy of the whole pump.fun curve from the vault")
-  .requiredOption("--launch <id>").requiredOption("--coin-name <name>").requiredOption("--coin-symbol <symbol>").requiredOption("--coin-uri <uri>")
+  .requiredOption("--launch <id>")
+  .option("--coin-name <name>", "default: the throw's name").option("--coin-symbol <symbol>", "default: the throw's ticker")
+  .option("--coin-uri <uri>", "default: the metadata this site serves for the throw (name, description, image, links)")
   .action(async (o) => {
     const c = await openCtx();
     const l = await getLaunch(c.db, o.launch);
+    o.coinName ??= l.name;
+    o.coinSymbol ??= l.symbol;
+    o.coinUri ??= `${c.cfg.PUBLIC_BASE_URL}/api/launches/${o.launch}/coin.json`;
     if (!["target_reached", "withdrawn"].includes(l.status)) throw new Error(`launch is '${l.status}'; needs target_reached or withdrawn`);
     const { multisigPda, vault } = multisigOf(c.cfg);
     const quote = await fetchPumpQuote(c.conn);

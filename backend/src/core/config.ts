@@ -13,6 +13,8 @@ const Env = z.object({
   DEPLOYER_KEYPAIR: z.string().optional(), // creates the placeholder mint and the pool, then holds nothing
   FREEZER_KEYPAIR: z.string().optional(), // freeze authority of the placeholder; can only freeze/thaw
   BOT_KEYPAIR: z.string().optional(), // Squads member with Initiate + Execute only (no Vote)
+  // The freeze authority's address. The site needs only this, never the key, to let creators open throws.
+  FREEZER_PUBKEY: z.string().optional(),
 
   MULTISIG: z.string().optional(),
   VAULT_INDEX: z.coerce.number().int().default(0),
@@ -27,6 +29,14 @@ const Env = z.object({
   REFUND_CHUNK_SIZE: z.coerce.number().int().min(1).max(20).default(10),
   AIRDROP_CHUNK_SIZE: z.coerce.number().int().min(1).max(8).default(4),
 
+  // Every throw runs for the same fixed time, counted from the moment it is listed.
+  THROW_DURATION_MINUTES: z.coerce.number().int().min(1).default(60),
+  // Added to pump.fun's live price for the curve to get a throw's target.
+  LAUNCH_FIXED_COSTS_SOL: z.string().default("0.1"),
+  LAUNCH_MARGIN_BPS: z.coerce.number().int().min(0).max(1000).default(20),
+  // The creator posts the refund bond in the pool transaction. false: you fund every throw's reserve yourself.
+  CREATOR_BOND: bool.default(true),
+
   API_PORT: z.coerce.number().int().default(8787),
   // The platform's own token, shown on the site as its contract address. Optional.
   PLATFORM_TOKEN_MINT: z.string().optional(),
@@ -39,6 +49,11 @@ const Env = z.object({
 export type Config = z.infer<typeof Env>;
 
 let cached: Config | undefined;
+/** Settings read from the given variables instead of the process environment (tests and tools). */
+export function parseConfig(env: Record<string, string | undefined>): Config {
+  return Env.parse(env);
+}
+
 export function config(): Config {
   cached ??= Env.parse(process.env);
   return cached;

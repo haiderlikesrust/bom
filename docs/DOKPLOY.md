@@ -7,7 +7,7 @@ app and the status API from the same origin. Dokploy runs it as a Docker Swarm *
 |---|---|---|
 | **Application** `boomerang` | This repository, built from the `Dockerfile`. Traefik sends `useboomerang.fun` to it on port 3000. | No keys. It only reads the ledger and builds unsigned buy transactions. |
 | **Database** `boomerang-db` | PostgreSQL 17. Not needed while `DEMO_DATA=true`. | The ledger: throws, swaps, flags, reconciliations, payouts |
-| **Application** `boomerang-watcher` (later, per throw) | The same image with `ROLE=watcher`. No domain. | The freeze-authority key, which can only lock and unlock placeholder accounts |
+| **Application** `boomerang-watcher` (later, one for all throws) | The same image with `ROLE=watcher`. No domain. | The freeze-authority key, which can only lock and unlock placeholder accounts |
 
 The operator CLI (`pnpm op ...`) is not deployed. It runs on a machine you control, against the same `DATABASE_URL`.
 No key that can move funds ever goes on the server: funds move only through the Squads multisig.
@@ -72,11 +72,16 @@ while true; do curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://u
    its **Backups** tab and test one restore: this database is the ledger refunds are paid from.
 2. Set `RPC_URL` to a paid mainnet RPC, `DEMO_DATA=false`, and the platform token variables if you have them. Redeploy.
 3. On your own machine, point `backend/.env` at the same database (use the database's external connection, ideally
-   over a tunnel) and follow the README: `multisig:create`, the small-value rehearsal, then `launch:create`.
-4. **Watcher**, once a throw exists: create a second Application `boomerang-watcher` from the same repository and
-   Dockerfile, with no domain, and the environment `ROLE=watcher`, `LAUNCH_ID=<throw id>`, `DATABASE_URL`, `RPC_URL`
-   and `FREEZER_KEYPAIR` (the keypair's JSON array). Give it the same Update Config; two watchers overlapping for a
-   few seconds is safe, because ledger writes are idempotent and an account can only be frozen once.
+   over a tunnel) and follow the README: `multisig:create`, then the small-value rehearsal.
+4. **Watcher**: create a second Application `boomerang-watcher` from the same repository and Dockerfile, with no
+   domain, and the environment `ROLE=watcher`, `CLUSTER`, `DATABASE_URL`, `RPC_URL` and `FREEZER_KEYPAIR` (the
+   keypair's JSON array). It follows every throw by itself, starting within seconds of one being listed, so it must
+   be running **before** the launch page is switched on: without it nothing is recorded and no account is locked.
+   Give it the same Update Config; two watchers overlapping for a few seconds is safe, because ledger writes are
+   idempotent and an account can only be frozen once.
+5. **Launch page**: set `MULTISIG` and `FREEZER_PUBKEY` (addresses, not keys) on the site application and redeploy.
+   Creators can then open throws at `/launch`. Each throw runs for `THROW_DURATION_MINUTES` (60), and the multisig
+   signers have to be around afterwards to approve the withdrawal and the launch or refunds.
 
 ## Rules that keep updates seamless
 

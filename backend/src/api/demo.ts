@@ -51,14 +51,20 @@ class SimExecutor implements PayoutExecutor {
 const budget = launchBudget({ curve: PUMP_REFERENCE, pumpFeeBps: 125n, fixedCostsLamports: SOL / 10n, marginBps: 20n });
 const shape = poolShape(PUMP_REFERENCE, budget.targetLamports + budget.targetLamports / 500n);
 
-async function seed(db: Db, a: { id: string; name: string; symbol: string; deadline: Date; created: Date; reserve: bigint }): Promise<SimPool> {
+const MIN = 60_000;
+const DAY = 86_400_000;
+
+async function seed(db: Db, a: { id: string; name: string; symbol: string; about: string; deadline: Date; reserve: bigint }): Promise<SimPool> {
+  // Every throw runs for one hour.
+  const created = new Date(a.deadline.getTime() - 60 * MIN);
   await db.query(
     `INSERT INTO launches (id, name, symbol, cluster, status, placeholder_mint, pool, pool_token_vault, position, position_nft,
        multisig, vault, freezer, deadline, target_lamports, sellout_lamports, pool_fee_bps, reserve_lamports, created_at)
      VALUES ($1,$2,$3,'simulated','live',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,50,$15,$16)`,
     [a.id, a.name, a.symbol, addr(a.id + "mint"), addr(a.id + "pool"), addr(a.id + "pv"), addr(a.id + "pos"), addr(a.id + "nft"),
       addr(a.id + "ms"), addr(a.id + "vault"), addr(a.id + "fz"), a.deadline.toISOString(), budget.targetLamports.toString(),
-      shape.selloutLamports.toString(), a.reserve.toString(), a.created.toISOString()]);
+      shape.selloutLamports.toString(), a.reserve.toString(), created.toISOString()]);
+  await db.query(`UPDATE launches SET description=$2 WHERE id=$1`, [a.id, a.about]);
   return new SimPool(shape, 50n);
 }
 
@@ -66,7 +72,7 @@ async function buy(db: Db, id: string, pool: SimPool, wallet: string, sol: bigin
   const sw = pool.buy(wallet, sol);
   if (!sw) return;
   sw.signature = addr(`${id}-${sw.signature}`) + addr(`${id}-b-${sw.signature}`);
-  sw.blockTime = Math.floor(Date.now() / 1000) - minutesAgo * 60;
+  sw.blockTime = Math.floor(Date.now() / 1000) - Math.round(minutesAgo * 60);
   sw.tokenAccount = addr(`${id}-ata-${wallet}`);
   await recordSwap(db, id, sw);
   await db.query(
@@ -78,24 +84,24 @@ function wallets(id: string, n: number): string[] {
   return Array.from({ length: n }, (_, i) => addr(`${id}-wallet-${i}`));
 }
 
-/** A presale in progress: about 60% raised, deadline in a few days. */
+/** A throw in progress: about 60% raised, 41 minutes of its hour left. */
 async function liveLaunch(db: Db): Promise<void> {
   const id = "sunbird";
-  const pool = await seed(db, { id, name: "Sunbird", symbol: "SUNB", deadline: new Date(Date.now() + 3.4 * 86_400_000), created: new Date(Date.now() - 2 * 86_400_000), reserve: 3n * SOL });
+  const pool = await seed(db, { id, name: "Sunbird", symbol: "SUNB", about: "A small bird that only flies toward the light.", deadline: new Date(Date.now() + 41 * MIN), reserve: 3n * SOL });
   const ws = wallets(id, 41);
   for (let i = 0; i < 96; i++) {
     if (pool.principal > (budget.targetLamports * 61n) / 100n) break;
-    await buy(db, id, pool, ws[(i * 7) % ws.length]!, (BigInt(2 + ((i * 13) % 17)) * SOL) / 10n + BigInt(i) * 1_234_567n, 2800 - i * 29);
+    await buy(db, id, pool, ws[(i * 7) % ws.length]!, (BigInt(2 + ((i * 13) % 17)) * SOL) / 10n + BigInt(i) * 1_234_567n, 18.5 - i * 0.19);
   }
   await evaluateLaunch(db, id);
 }
 
-/** A presale that missed its target: withdrawn, reconciled, every buyer refunded. */
+/** A throw that missed its target: withdrawn, reconciled, every buyer refunded. */
 async function refundedLaunch(db: Db): Promise<void> {
   const id = "moth";
-  const pool = await seed(db, { id, name: "Paper Moth", symbol: "MOTH", deadline: new Date(Date.now() - 86_400_000), created: new Date(Date.now() - 8 * 86_400_000), reserve: 2n * SOL });
+  const pool = await seed(db, { id, name: "Paper Moth", symbol: "MOTH", about: "Drawn to every lamp on the street. This one did not make it.", deadline: new Date(Date.now() - DAY), reserve: 2n * SOL });
   const ws = wallets(id, 23);
-  for (let i = 0; i < 38; i++) await buy(db, id, pool, ws[(i * 5) % ws.length]!, (BigInt(3 + ((i * 11) % 9)) * SOL) / 10n, 9000 - i * 180);
+  for (let i = 0; i < 38; i++) await buy(db, id, pool, ws[(i * 5) % ws.length]!, (BigInt(3 + ((i * 11) % 9)) * SOL) / 10n, 1440 + 58 - i * 1.5);
   await evaluateLaunch(db, id, new Date());
   const withdrawn = pool.withdrawAll(4n);
   const wsig = addr(id + "withdraw") + addr(id + "withdraw2");
@@ -108,12 +114,12 @@ async function refundedLaunch(db: Db): Promise<void> {
   await finishIfDone(db, await getRun(db, run.id));
 }
 
-/** A presale that bonded: curve bought on pump.fun, real coin airdropped. */
+/** A throw that bonded: curve bought on pump.fun, real coin airdropped. */
 async function bondedLaunch(db: Db): Promise<void> {
   const id = "kelp";
-  const pool = await seed(db, { id, name: "Kelp Forest", symbol: "KELP", deadline: new Date(Date.now() - 4 * 86_400_000), created: new Date(Date.now() - 12 * 86_400_000), reserve: 2n * SOL });
+  const pool = await seed(db, { id, name: "Kelp Forest", symbol: "KELP", about: "Slow, green and very deep.", deadline: new Date(Date.now() - 4 * DAY), reserve: 2n * SOL });
   const ws = wallets(id, 58);
-  for (let i = 0; !pool.soldOut && i < 400; i++) await buy(db, id, pool, ws[(i * 9) % ws.length]!, (BigInt(4 + ((i * 7) % 23)) * SOL) / 10n, 16000 - i * 30);
+  for (let i = 0; !pool.soldOut && i < 400; i++) await buy(db, id, pool, ws[(i * 9) % ws.length]!, (BigInt(4 + ((i * 7) % 23)) * SOL) / 10n, 4 * 1440 + 58 - i * 0.2);
   await evaluateLaunch(db, id);
   const withdrawn = pool.withdrawAll(6n);
   const wsig = addr(id + "withdraw") + addr(id + "withdraw2");
@@ -139,6 +145,16 @@ await migrate(db);
 await liveLaunch(db);
 await refundedLaunch(db);
 await bondedLaunch(db);
+// The open throw's hour is slid forward before it runs out, so the demo never shows a dead clock.
+setInterval(() => void (async () => {
+  const r = await db.query<{ left: string }>(`SELECT EXTRACT(EPOCH FROM (deadline - now()))::text AS left FROM launches WHERE id='sunbird'`);
+  const left = Number(r.rows[0]?.left ?? 0);
+  if (left > 25 * 60) return;
+  const shift = Math.round(41 * 60 - left);
+  await db.query(`UPDATE launches SET deadline = deadline + make_interval(secs => $1), created_at = created_at + make_interval(secs => $1) WHERE id='sunbird'`, [shift]);
+  await db.query(`UPDATE swaps SET block_time = block_time + make_interval(secs => $1) WHERE launch_id='sunbird'`, [shift]);
+})().catch(() => undefined), 60_000);
+
 const app = await buildServer(db, cfg);
 await serve(app, db, cfg.API_PORT);
 console.log(`demo API with simulated launches on :${cfg.API_PORT}`);

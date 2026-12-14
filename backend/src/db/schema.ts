@@ -155,6 +155,22 @@ CREATE TABLE IF NOT EXISTS payout_items (
   UNIQUE (run_id, seq)
 );
 
+-- What a creator entered on the launch page. The real coin's pump.fun metadata is served from these.
+ALTER TABLE launches ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+ALTER TABLE launches ADD COLUMN IF NOT EXISTS website TEXT;
+ALTER TABLE launches ADD COLUMN IF NOT EXISTS x_url TEXT;
+ALTER TABLE launches ADD COLUMN IF NOT EXISTS image_id TEXT;
+ALTER TABLE launches ADD COLUMN IF NOT EXISTS creator TEXT;
+
+-- Uploaded coin images, keyed by a hash of their bytes. They live here, not on a third-party pinning service.
+CREATE TABLE IF NOT EXISTS images (
+  id          TEXT PRIMARY KEY,
+  mime        TEXT NOT NULL,
+  bytes       BYTEA NOT NULL,
+  size        INTEGER NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS watcher_cursor (
   launch_id      TEXT PRIMARY KEY REFERENCES launches(id),
   last_signature TEXT,

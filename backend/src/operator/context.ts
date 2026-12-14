@@ -39,12 +39,7 @@ export function stableKeypair(name: string): Keypair {
   return kp;
 }
 
-/** "1.5" SOL -> lamports, without floats. */
-export function solToLamports(v: string): bigint {
-  const m = /^(\d+)(?:\.(\d{1,9}))?$/.exec(v.trim());
-  if (!m) throw new Error(`not a SOL amount: ${v}`);
-  return BigInt(m[1]!) * 1_000_000_000n + BigInt((m[2] ?? "").padEnd(9, "0"));
-}
+export { solToLamports } from "../core/curve";
 
 export function print(obj: unknown): void {
   console.log(JSON.stringify(obj, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2));

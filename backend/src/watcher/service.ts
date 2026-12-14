@@ -28,7 +28,7 @@ export class Watcher {
   private pool!: PublicKey;
   private mint!: PublicKey;
   private timers: NodeJS.Timeout[] = [];
-  private subs: number[] = [];
+  private subs: (() => Promise<void>)[] = [];
   private busy = false;
   private freezing = false;
   private readonly log: (msg: string) => void;
@@ -191,7 +191,7 @@ export class Watcher {
   async start(): Promise<void> {
     await this.init();
     // Fastest freeze trigger: every placeholder token account change, at 'processed'.
-    this.subs.push(this.conn.onProgramAccountChange(TOKEN_PROGRAM_ID, (info, ctx) => {
+    const accounts = this.conn.onProgramAccountChange(TOKEN_PROGRAM_ID, (info, ctx) => {
       void (async () => {
         try {
           const acc = decodeTokenAccount(info.accountId, info.accountInfo.data);
@@ -202,9 +202,11 @@ export class Watcher {
           this.log(`account event error: ${(e as Error).message}`);
         }
       })();
-    }, { commitment: "processed", filters: [{ dataSize: 165 }, { memcmp: { offset: 0, bytes: this.mint.toBase58() } }] }));
+    }, { commitment: "processed", filters: [{ dataSize: 165 }, { memcmp: { offset: 0, bytes: this.mint.toBase58() } }] });
+    this.subs.push(() => this.conn.removeProgramAccountChangeListener(accounts));
     // Pool logs only wake the ledger poll early; the cursor poll is what guarantees completeness.
-    this.subs.push(this.conn.onLogs(this.pool, () => void this.tick(), "confirmed"));
+    const logs = this.conn.onLogs(this.pool, () => void this.tick(), "confirmed");
+    this.subs.push(() => this.conn.removeOnLogsListener(logs));
     this.timers.push(setInterval(() => void this.tick(), this.opts.pollIntervalMs));
     this.timers.push(setInterval(() => void this.sweep().catch((e) => this.log(`sweep error: ${(e as Error).message}`)), this.opts.sweepIntervalMs));
     await this.tick();
@@ -214,6 +216,7 @@ export class Watcher {
 
   async stop(): Promise<void> {
     this.timers.forEach(clearInterval);
-    await Promise.all(this.subs.map((s) => this.conn.removeProgramAccountChangeListener(s).catch(() => undefined)));
+    this.timers = [];
+    await Promise.all(this.subs.splice(0).map((off) => off().catch(() => undefined)));
   }
 }

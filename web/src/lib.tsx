@@ -5,7 +5,8 @@ import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 export interface Launch {
   id: string; name: string; symbol: string; cluster: string; status: string; haltedReason: string | null; abortedReason: string | null;
   deadline: string; createdAt: string; targetLamports: string; selloutLamports: string; poolFeeBps: number;
-  reserveLamports: string; raisedLamports: string; paidLamports: string; buyers: number; swaps: number; frozenAccounts: number;
+  reserveLamports: string; description: string; website: string | null; xUrl: string | null; image: string | null; creator: string | null;
+  raisedLamports: string; paidLamports: string; buyers: number; swaps: number; frozenAccounts: number;
   addresses: { placeholderMint: string | null; pool: string | null; multisig: string | null; vault: string | null; freezer: string | null; realMint: string | null };
   realCoin: { mint: string; name: string | null; symbol: string | null; tokensBought: string | null } | null;
   withdrawnLamports: string | null; withdrawSignature: string | null; launchSignature: string | null; launchCostLamports: string | null;
@@ -22,6 +23,13 @@ export interface LedgerRow {
 
 export interface SwapRow { signature: string; eventIndex: number; slot: number; at: string | null; wallet: string; direction: string; solLamports: string; tokenAmount: string }
 export interface TxRow { kind: string; status: string; signature: string; at: string }
+
+/** Public site settings from the server. */
+export interface SiteConfig {
+  cluster: string;
+  platformToken: { mint: string; ticker: string | null } | null;
+  launch: { enabled: boolean; reason: "demo" | "setup" | null; durationMinutes: number; poolFeeBps: number };
+}
 
 const BASE = import.meta.env.VITE_API_BASE ?? "";
 
@@ -119,7 +127,7 @@ export const STATUS: Record<string, { label: string; tone: Tone; icon: IconName;
 
 // ------------------------------------------------------------------ icons
 
-export type IconName = "check" | "clock" | "undo" | "alert" | "pulse" | "send" | "copy" | "ext" | "lock" | "info" | "shield" | "list" | "arrow";
+export type IconName = "check" | "clock" | "undo" | "alert" | "pulse" | "send" | "copy" | "ext" | "lock" | "info" | "shield" | "list" | "arrow" | "image" | "globe" | "plus";
 
 const PATHS: Record<IconName, ReactNode> = {
   check: <path d="M3.5 8.5l3 3 6-7" />,
@@ -134,6 +142,9 @@ const PATHS: Record<IconName, ReactNode> = {
   info: <><circle cx="8" cy="8" r="5.75" /><path d="M8 7.25v3.5M8 5.1v.1" /></>,
   list: <path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.1M2.5 8h.1M2.5 12h.1" />,
   arrow: <path d="M3 8h10M9 4l4 4-4 4" />,
+  image: <><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.25" /><circle cx="5.9" cy="6.3" r="1.1" /><path d="M2.75 11.25l3.1-3 2.4 2.2 2-1.9 3 2.8" /></>,
+  globe: <><circle cx="8" cy="8" r="5.75" /><path d="M2.25 8h11.5M8 2.25c1.8 1.6 2.6 3.5 2.6 5.75S9.8 12.15 8 13.75C6.2 12.15 5.4 10.25 5.4 8S6.2 3.85 8 2.25z" /></>,
+  plus: <path d="M8 3.25v9.5M3.25 8h9.5" />,
   shield: <><path d="M8 2l5 1.75v4c0 3-2.1 5.2-5 6.25-2.9-1.05-5-3.25-5-6.25v-4L8 2z" /><path d="M5.75 8l1.6 1.6 3-3.2" /></>,
 };
 
@@ -143,6 +154,13 @@ export function Icon({ name }: { name: IconName }) {
       {PATHS[name]}
     </svg>
   );
+}
+
+/** A coin's picture, or its first two letters when it has none. `image` is an API path or a local preview. */
+export function CoinMark({ symbol, image, size }: { symbol: string; image?: string | null; size?: "lg" }) {
+  const cls = `monogram${size ? " " + size : ""}`;
+  if (!image) return <span className={cls} aria-hidden="true">{symbol.slice(0, 2)}</span>;
+  return <img className={cls} src={image.startsWith("/api/") ? `${BASE}${image}` : image} alt="" />;
 }
 
 export function Chip({ status }: { status: string }) {

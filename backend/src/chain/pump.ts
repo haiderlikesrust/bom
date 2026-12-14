@@ -2,7 +2,7 @@ import { getBuySolAmountFromTokenAmount, OnlinePumpSdk, PUMP_SDK, type Global } 
 import { NATIVE_MINT, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import { Connection, PublicKey, type TransactionInstruction } from "@solana/web3.js";
 import BN from "bn.js";
-import { curveCostLamports, type PumpCurveParams } from "../core/curve";
+import { curveCostLamports, feeLamports, type PumpCurveParams } from "../core/curve";
 
 const toBig = (v: BN) => BigInt(v.toString());
 
@@ -45,6 +45,11 @@ export async function fetchPumpQuote(conn: Connection): Promise<PumpQuote> {
     global, curve, curveCostLamports: cost, totalCostLamports: total, feeLamports: fee,
     feeBps: (fee * 10_000n + cost - 1n) / cost, migrationFeeLamports: toBig(global.poolMigrationFee),
   };
+}
+
+/** What a throw must collect: pump.fun's price for the whole curve, plus launch costs and a margin on the curve cost. */
+export function presaleTargetLamports(quote: PumpQuote, fixedCostsLamports: bigint, marginBps: bigint): bigint {
+  return quote.totalCostLamports + fixedCostsLamports + feeLamports(quote.curveCostLamports, marginBps);
 }
 
 /**

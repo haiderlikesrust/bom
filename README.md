@@ -14,10 +14,12 @@ scripts in this repository. The user-facing explanation, including the risks, is
 
 | | |
 |---|---|
-| Ledger, reconciliation, payout engine, crash recovery | Tested: 43 tests against an embedded Postgres and an integer model of the pool |
+| Ledger, reconciliation, payout engine, crash recovery | Tested: 81 tests against an embedded Postgres and an integer model of the pool |
+| Self-serve creation: form checks, image storage, the listing checks, the watcher supervisor | Tested (same suite) |
+| Self-serve creation transactions (placeholder token, pool + bond) | **Simulated against mainnet state, read-only, with a stand-in payer. Never signed by a wallet, never broadcast.** The listing checks passed on the simulated result. |
 | Swap event parser | Tested against Meteora's own encoder |
 | pump.fun pricing | Read live from mainnet (read-only): 85.005 SOL curve + fee = 86.07 SOL |
-| **Every transaction-building module** (`backend/src/chain`, watcher, operator CLI) | **Typechecked against the SDKs only. Never executed on any cluster.** |
+| **Every other transaction-building module** (withdrawal, pump.fun launch, payouts, freezes, the buy) | **Typechecked against the SDKs only. Never executed on any cluster.** |
 | Buy button with a real wallet | Not exercised |
 
 Do not run a public launch on this until you have done the [small-value rehearsal](#rehearsal-on-mainnet) below. The
@@ -71,21 +73,32 @@ without broadcasting.
 
 ```
 pnpm op quote                                  # live pump.fun price and the resulting target
-pnpm op launch:create --id sunb --name "Sunbird" --symbol SUNB --deadline 2027-01-31T18:00:00Z --reserve 3
-pnpm watcher sunb                              # keep running for the whole presale
+pnpm watcher                                   # follows every throw; keep it running
+pnpm op launch:create --id sunb --name "Sunbird" --symbol SUNB --reserve 3   # or let creators use /launch
 pnpm api                                       # public status API
 pnpm op status --launch sunb
 ```
 
 `launch:create` mints the placeholder (fixed supply, mint authority removed, freeze authority = freezer key, name
 `LOCKED THROW - SUNB`), creates the single-sided Meteora pool shaped like pump.fun's curve with the position owned by
-the vault, and registers the launch. It is safe to re-run after a failure.
+the vault, and registers the launch. It is safe to re-run after a failure. The throw runs for
+`THROW_DURATION_MINUTES` (one hour) unless you pass `--deadline`.
+
+### Throws opened by creators
+
+With `MULTISIG` and `FREEZER_PUBKEY` set, the site's `/launch` page lets anyone open a throw: name, ticker, image
+(stored in the `images` table, not on a pinning service), description, website and X link. The API builds two
+transactions (placeholder token; pool with the position owned by the vault, plus the refund bond), the creator's
+wallet signs them, and the API relays only transactions whose message it built itself. A throw is listed only after
+it is read back from the chain and passes `throwProblems` in [backend/src/throws/input.ts](backend/src/throws/input.ts):
+supply, no mint authority, freeze authority, price range, the whole supply in the pool, and the vault owning all
+liquidity. The creator's own token account is locked like any buyer's. All throws share the one multisig vault.
 
 ### Target reached
 
 ```
 pnpm op settle:propose --launch sunb           # reconciles pool vs ledger, proposes the withdrawal
-pnpm op launch:propose --launch sunb --coin-name "Sunbird" --coin-symbol SUNB --coin-uri https://...
+pnpm op launch:propose --launch sunb           # name, ticker and metadata default to the throw's own (/api/launches/sunb/coin.json)
 # signers approve both proposals in the Squads app (or: pnpm op approve --index N --keypair ...)
 pnpm op execute --launch sunb --what both      # one Jito bundle: withdraw, then create + buy the whole curve
 pnpm op payout:build --launch sunb --kind airdrop
@@ -133,6 +146,8 @@ These follow the SDKs and docs but have not been run:
 - Squads batch creation and execution with a propose/execute-only member.
 - Jito bundle submission and the tip placement.
 - The watcher's subscriptions against a real RPC, and how quickly it freezes in practice.
+- Self-serve creation with a real wallet: `signTransaction` on the two partially signed transactions, and the relay and confirmation that follow.
+- pump.fun and its front ends accepting a metadata link and image served from this site rather than IPFS.
 - `signAndSendTransaction` with the buy transaction in real wallets.
 
 ## Rehearsal on mainnet

@@ -4,7 +4,7 @@ set -e
 export API_PORT="${PORT:-3000}"
 
 if [ "$ROLE" = "watcher" ]; then
-  # Records swaps and freezes buyer accounts for one throw. Needs LAUNCH_ID and FREEZER_KEYPAIR.
+  # Records swaps and locks buyer accounts for every throw as it opens (or only LAUNCH_ID, if set). Needs FREEZER_KEYPAIR.
   cd backend
   exec node --import tsx src/watcher/main.ts
 fi

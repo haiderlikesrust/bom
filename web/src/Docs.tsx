@@ -9,6 +9,7 @@ const SECTIONS: [string, string][] = [
   ["locked", "Why your tokens are locked"],
   ["bonded", "If the target is reached"],
   ["refund", "If the target is missed"],
+  ["launching", "Launching a throw"],
   ["fees", "Fees and costs"],
   ["custody", "Who holds the money"],
   ["safety", "Safety checks"],
@@ -43,10 +44,10 @@ export function Docs() {
         <section id="overview">
           <h2>The short version</h2>
           <ul>
-            <li>A <strong>throw</strong> is one launch round: a pool that collects SOL toward a fixed target before a fixed deadline. It is not an ordinary presale. The SOL is held for one of two outcomes only: buying the real coin's whole curve, or going back to the buyers.</li>
+            <li>A <strong>throw</strong> is one launch round: a pool that collects SOL toward a fixed target, with one hour on the clock. It is not an ordinary presale. The SOL is held for one of two outcomes only: buying the real coin's whole curve, or going back to the buyers.</li>
             <li>You buy a <strong>placeholder token</strong> from a Meteora pool. It is a receipt, not the real coin.</li>
             <li>The placeholder is <strong>locked</strong> in your wallet seconds after you receive it. Nobody can sell or move it.</li>
-            <li>Every launch has a <strong>target</strong> (the cost of the whole pump.fun curve, about 86 SOL today) and a <strong>deadline</strong>.</li>
+            <li>Every launch has a <strong>target</strong> (the cost of the whole pump.fun curve, about 86 SOL today) and a <strong>deadline one hour after it opens</strong>.</li>
             <li><strong>Target reached:</strong> the real coin is created on pump.fun, the whole curve is bought in the same transaction, and the coins are airdropped to buyers in proportion to their placeholder tokens.</li>
             <li><strong>Target missed:</strong> every wallet is sent back exactly the SOL it paid, pool fee included.</li>
             <li>The money is always in the pool or in a <strong>multisig vault</strong>. No single key can move it.</li>
@@ -68,9 +69,9 @@ export function Docs() {
         <section id="steps">
           <h2>A throw, step by step</h2>
           <div className="card soft steps stack">
-            <div className="step"><h4>The throw opens</h4><p>A placeholder token is minted with a fixed supply and placed, on its own, in a Meteora pool. The pool's liquidity position belongs to the multisig vault. The launch page shows the target, the deadline and every address.</p></div>
+            <div className="step"><h4>The throw opens</h4><p>Anyone can <a href="#launching">open one</a>. A placeholder token is minted with a fixed supply and placed, on its own, in a Meteora pool. The pool's liquidity position belongs to the multisig vault. The launch page shows the target, the deadline and every address.</p></div>
             <div className="step"><h4>People buy</h4><p>Each buy sends SOL into the pool and placeholder tokens to the buyer. A watcher records the wallet, the SOL paid, the tokens received and the transaction signature, then locks the buyer's token account.</p></div>
-            <div className="step"><h4>The throw ends</h4><p>It ends as soon as the target is reached, or at the deadline, whichever comes first.</p></div>
+            <div className="step"><h4>The throw ends</h4><p>It ends as soon as the target is reached, or one hour after it opened, whichever comes first.</p></div>
             <div className="step"><h4>The multisig withdraws</h4><p>The signers withdraw all SOL from the pool into the vault. The amount withdrawn is checked against the buyer ledger. If the two do not match, everything stops.</p></div>
             <div className="step"><h4>Airdrop or refund</h4><p>Reached: the vault creates the real coin, buys the whole curve and airdrops it. Missed: the vault refunds every buyer. Every payout transaction is linked on the launch page.</p></div>
           </div>
@@ -181,6 +182,53 @@ export function Docs() {
           </div>
         </section>
 
+        <section id="launching">
+          <h2>Launching a throw</h2>
+          <p>
+            Anyone can open a throw from the <Link to="/launch">launch page</Link>. You give the coin a name, a ticker, an image and a
+            description, and optionally a website and an X link. Every throw runs for <strong>one hour</strong> from the moment it is listed.
+          </p>
+          <h3>What your wallet signs</h3>
+          <ol>
+            <li><strong>The placeholder token.</strong> Fixed supply, with minting switched off for good in the same transaction. The authority that locks buyers' accounts is the platform's, and the token's metadata belongs to the multisig vault.</li>
+            <li><strong>The pool.</strong> The whole supply goes into a Meteora pool, and the pool's liquidity position is created in the name of the multisig vault. From the first second, only the multisig can withdraw what buyers pay in. The same transaction posts your refund bond.</li>
+          </ol>
+          <p>
+            You pay the network costs for both (about 0.03 SOL) and the bond. {BRAND.name} never asks for your keys: it builds the two
+            transactions, your wallet signs them, and it refuses to send anything that is not exactly what it built.
+          </p>
+          <h3>Checked before it is listed</h3>
+          <p>
+            A throw only appears on this site after it has been read back from the chain and matches in every respect that
+            protects buyers: the supply, that no more can be minted, who can lock accounts, the pool's price range, that the whole
+            supply is in the pool, and that the multisig vault owns all of the pool's liquidity. If anything differs, it is not listed.
+          </p>
+          <h3>The refund bond</h3>
+          <p>
+            Meteora keeps a fifth of every pool fee, and that part never comes back out of the pool. So that buyers can still be
+            refunded every SOL if the target is missed, the creator posts a small bond (about 0.11 SOL at today's prices), sized for a
+            throw that sells out completely. It sits in the multisig vault and is counted in the <a href="#safety">refund check</a>.
+            What is left of it after refunds, or all of it if the throw bonds, stays in the vault; it is not returned automatically.
+          </p>
+          <h3>What the creator gets</h3>
+          <p>
+            No allocation and no share of the raise. If the throw bonds, the entire raise buys the curve and every coin goes to the
+            buyers in proportion to what they put in. A creator who wants to hold the coin buys into the throw like anyone else. The
+            real coin launches with the name, ticker, image, description and links given here; they cannot be edited after listing.
+          </p>
+          <div className="callout warn">
+            <Icon name="alert" />
+            <div>
+              <p><strong>A listing is not an endorsement.</strong> Names, images, descriptions and links are written by the creator and are not checked by anyone. The on-chain checks protect your SOL; they say nothing about whether a coin is worth buying.</p>
+            </div>
+          </div>
+          <h3>After the hour</h3>
+          <p>
+            Buying closes when the target is reached or the hour is up. What comes next, withdrawing to the vault and then the
+            launch or the refunds, needs the multisig signers to approve it, so it follows shortly after rather than in the same second.
+          </p>
+        </section>
+
         <section id="fees">
           <h2>Fees and costs</h2>
           <div className="table-wrap">
@@ -191,14 +239,16 @@ export function Docs() {
                 <tr><td>pump.fun fee</td><td>About 1.25% of the curve purchase</td><td>Paid from the raise, only if the launch bonds. It is already included in the target.</td></tr>
                 <tr><td>Launch transaction costs</td><td>Around 0.1 SOL</td><td>Account rent, priority fees and the bundle tip, paid from the raise if the launch bonds. Included in the target.</td></tr>
                 <tr><td>Refund transaction costs</td><td>Small</td><td>Paid by the operator, not deducted from refunds.</td></tr>
+                <tr><td>Opening a throw</td><td>About 0.03 SOL, plus the refund bond</td><td>Paid by the creator when the throw is created. See <a href="#launching">launching a throw</a>.</td></tr>
               </tbody>
             </table>
           </div>
-          <h3>The operator reserve</h3>
+          <h3>The reserve</h3>
           <p>
-            Meteora's protocol share of the pool fee never comes back out of the pool. To refund buyers in full anyway, the operator
-            funds a reserve in the vault before the throw opens. Its size is shown on the launch page. On the refund path, the
-            reserve covers that share and any rounding dust, so every buyer still gets back exactly what they paid.
+            Meteora's protocol share of the pool fee never comes back out of the pool. To refund buyers in full anyway, a reserve
+            sits in the vault before the throw opens: the creator's <a href="#launching">refund bond</a>, or SOL put in by the
+            operator. On the refund path, the reserve covers that share and any rounding dust, so every buyer still gets back
+            exactly what they paid.
           </p>
           <h3>Why the target is what it is</h3>
           <p>
@@ -280,10 +330,12 @@ export function Docs() {
           <p>
             Without a custom program a buy and the lock cannot happen in one step. A bot can buy and sell inside a single
             transaction, before any lock is possible. Such trades pay fees and are netted out in the ledger, but a bot can profit by
-            sandwiching a buyer who allowed high slippage, and that profit comes out of the pool. The operator reserve is there to
+            sandwiching a buyer who allowed high slippage, and that profit comes out of the pool. The reserve is there to
             absorb it. If losses ever exceeded the reserve, payouts halt until the gap is covered, which could delay refunds or, if
             the operator did not cover it, reduce them.
           </p>
+          <h3>Anyone can open a throw</h3>
+          <p>Throws are opened by their creators, not vetted by {BRAND.name}. A coin's name, image and links can imitate something else. The refund protects what you paid if the target is missed; it does not make the coin a good one.</p>
           <h3>pump.fun can change</h3>
           <p>The target is based on pump.fun's settings when the launch was created. If they change so that the raise no longer covers the curve, the launch is aborted and refunded rather than completed.</p>
           <h3>Third-party programs</h3>
@@ -301,7 +353,7 @@ export function Docs() {
           <details><summary>Do I have to do anything to get my refund or airdrop?</summary><p>No. It is sent to the wallet that bought. There is nothing to claim and nothing to sign. Anyone asking you to connect a wallet to "claim" is not us.</p></details>
           <details><summary>Why can't I sell or move my placeholder tokens?</summary><p>They are locked on purpose, so the pool always holds what buyers paid. See <a href="#locked">why your tokens are locked</a>.</p></details>
           <details><summary>Can I buy more than once?</summary><p>Yes. All buys from the same wallet are added together in the ledger.</p></details>
-          <details><summary>Can I get out before the deadline?</summary><p>No. Once you buy, you are in until the launch bonds or the deadline passes. That is what makes the refund exact for everyone.</p></details>
+          <details><summary>Can I get out before the hour is up?</summary><p>No. Once you buy, you are in until the launch bonds or the hour passes. That is what makes the refund exact for everyone.</p></details>
           <details><summary>What happens to my placeholder tokens afterwards?</summary><p>They have no value once the pool is emptied. After accounts are unlocked you can burn them and close the account to recover its rent.</p></details>
           <details><summary>What if a throw reaches the target before the deadline?</summary><p>It ends early and moves straight to withdrawal and launch.</p></details>
           <details><summary>What does "Halted" mean on a launch page?</summary><p>A safety check failed, usually the reconciliation. Funds stay where they are and no payout can run until the signers resolve it. The reason is shown on the page.</p></details>

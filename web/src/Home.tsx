@@ -1,13 +1,9 @@
 import { useState } from "react";
 import { BRAND } from "./brand";
-import { Chip, countdown, Icon, Link, Meter, pct, sol, STATUS, useNow, usePoll, type IconName, type Launch } from "./lib";
+import { Chip, CoinMark, countdown, Icon, Link, Meter, pct, sol, STATUS, useNow, usePoll, type IconName, type Launch } from "./lib";
 
 const BONDED = ["launched", "airdropping", "complete"];
 const sum = (xs: string[]) => xs.reduce((a, x) => a + BigInt(x), 0n).toString();
-
-function Monogram({ symbol }: { symbol: string }) {
-  return <span className="monogram" aria-hidden="true">{symbol.slice(0, 2)}</span>;
-}
 
 function LaunchCard({ l, now }: { l: Launch; now: number }) {
   const open = l.status === "live";
@@ -15,7 +11,7 @@ function LaunchCard({ l, now }: { l: Launch; now: number }) {
   return (
     <Link to={`/launch/${l.id}`} className="card launch-card">
       <div className="top">
-        <div className="who"><Monogram symbol={l.symbol} /><div><div className="name">{l.name}</div><div className="sym">{l.symbol}</div></div></div>
+        <div className="who"><CoinMark symbol={l.symbol} image={l.image} /><div><div className="name">{l.name}</div><div className="sym">{l.symbol}</div></div></div>
         <Chip status={l.status} />
       </div>
       <div className="big num">{sol(l.raisedLamports)}<small>of {sol(l.targetLamports)} SOL</small></div>
@@ -43,7 +39,7 @@ function Featured({ l, now }: { l: Launch | undefined; now: number }) {
   return (
     <Link to={`/launch/${l.id}`} className="card featured launch-card">
       <div className="top">
-        <div className="who"><Monogram symbol={l.symbol} /><div><div className="name">{l.name}</div><div className="sym">{l.symbol}</div></div></div>
+        <div className="who"><CoinMark symbol={l.symbol} image={l.image} /><div><div className="name">{l.name}</div><div className="sym">{l.symbol}</div></div></div>
         <span className="chip info"><span className="live-dot" />Open now</span>
       </div>
       <div className="hero-num">{sol(l.raisedLamports)}<small>of {sol(l.targetLamports)} SOL</small></div>
@@ -86,12 +82,12 @@ export function Home() {
           <div>
             <h1>It bonds, or you get <em>every SOL</em> back.</h1>
             <p className="lede">
-              Every launch here is a throw: a locked round with a target and a deadline. If it raises enough to fill the whole pump.fun bonding curve before the deadline, the real
+              Every launch here is a throw: a locked round with a target and one hour on the clock. If it raises enough to fill the whole pump.fun bonding curve within the hour, the real
               coin launches and is airdropped to you. If it does not, you are refunded exactly the SOL you paid.
             </p>
             <div className="cta">
               <a className="btn primary lg" href="#launches">See open throws<Icon name="arrow" /></a>
-              <Link className="btn ghost lg" to="/docs">How it works</Link>
+              <Link className="btn ghost lg" to="/launch"><Icon name="plus" />Launch a throw</Link>
             </div>
             <ul className="trust">
               <li><Icon name="check" />Multisig custody</li>
@@ -150,7 +146,7 @@ export function Home() {
           </div>
           <div className="grid cols-3 flow">
             <div className="flow-step"><span className="n">1</span><h4>Buy the locked placeholder</h4><p>You buy a placeholder token from a Meteora pool. It is a receipt for your place in the launch, and it locks as soon as it lands.</p></div>
-            <div className="flow-step"><span className="n">2</span><h4>The pool fills, or the clock runs out</h4><p>The throw ends the moment the target is reached, or at the deadline. Watch the raise and the full ledger live.</p></div>
+            <div className="flow-step"><span className="n">2</span><h4>The pool fills, or the clock runs out</h4><p>The throw ends the moment the target is reached, or when its hour is up. Watch the raise and the full ledger live.</p></div>
             <div className="flow-step"><span className="n">3</span><h4>Airdrop or refund arrives</h4><p>The real coin, or your SOL, is sent to the wallet that bought. You never have to sign or claim anything.</p></div>
           </div>
         </section>
@@ -170,7 +166,11 @@ export function Home() {
             </div>
           </div>
           {error && !data && <div className="banner bad"><Icon name="alert" /><div>Could not reach the status API: {error}</div></div>}
-          {data && shown.length === 0 && <div className="card empty">{filter === "open" ? "No throw is open right now." : "No throws yet."}</div>}
+          {data && shown.length === 0 && (
+            <div className="card empty">
+              {filter === "open" ? "No throw is open right now." : "No throws yet."} <Link to="/launch">Launch one</Link>
+            </div>
+          )}
           <div className="grid cols-3">
             {shown.map((l) => <LaunchCard key={l.id} l={l} now={now} />)}
           </div>
