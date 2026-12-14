@@ -150,7 +150,7 @@ export function LaunchPage({ id }: { id: string }) {
   const { data: l, error } = usePoll<Launch>(`/launches/${id}`, 5000);
   const now = useNow(1000);
   if (error && !l) {
-    return <div className="wrap" style={{ paddingTop: 48 }}><div className="banner bad"><Icon name="alert" /><div>{error}</div></div><Link to="/">Back to throws</Link></div>;
+    return <div className="wrap" style={{ paddingTop: 48 }}><div className="banner bad"><Icon name="alert" /><div>{error}</div></div><Link to="/explore">Back to throws</Link></div>;
   }
   if (!l) return <div className="wrap" style={{ paddingTop: 48 }}><p className="muted">Loading…</p></div>;
 
@@ -163,7 +163,7 @@ export function LaunchPage({ id }: { id: string }) {
   return (
     <div className="wrap">
       <div className="page-head">
-        <Link to="/" className="crumb">← All throws</Link>
+        <Link to="/explore" className="crumb">← All throws</Link>
         <div className="row">
           {l.image && <CoinMark symbol={l.symbol} image={l.image} size="lg" />}
           <h1>{l.name}</h1><span className="sym">{l.symbol}</span><Chip status={l.status} />

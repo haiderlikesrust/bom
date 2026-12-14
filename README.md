@@ -38,7 +38,7 @@ backend/src/watcher   records swaps, freezes buyer accounts, sweeps for mismatch
 backend/src/operator  the `op` command line
 backend/src/api       public read-only API (+ demo data server)
 backend/src/sim       simulated pool used by tests and the demo
-web/                  status site: launches, launch page, buy panel, /docs
+web/                  status site: home, /explore (every throw, searchable), throw page, buy panel, /launch, /docs
 ```
 
 ## Try it locally (simulated data, touches no chain)

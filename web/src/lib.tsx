@@ -24,6 +24,22 @@ export interface LedgerRow {
 export interface SwapRow { signature: string; eventIndex: number; slot: number; at: string | null; wallet: string; direction: string; solLamports: string; tokenAmount: string }
 export interface TxRow { kind: string; status: string; signature: string; at: string }
 
+/** One throw as the lists show it: enough for a card, nothing more. */
+export interface ThrowCard {
+  id: string; name: string; symbol: string; cluster: string; status: string; deadline: string; createdAt: string;
+  targetLamports: string; raisedLamports: string; buyers: number; description: string; image: string | null; realMint: string | null;
+}
+
+export type ThrowGroup = "open" | "target" | "refunded" | "halted";
+
+/** A page of throws from /api/explore, with how many match under each tab. */
+export interface ExplorePage {
+  total: number; counts: Record<"all" | ThrowGroup, number>; offset: number; limit: number; items: ThrowCard[];
+}
+
+/** Totals across every throw. */
+export interface SiteStats { throws: number; bonded: number; buyers: number; raisedLamports: string; refundedLamports: string; simulated: boolean }
+
 /** Public site settings from the server. */
 export interface SiteConfig {
   cluster: string;
@@ -41,18 +57,19 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /** Fetches on mount and then on an interval; keeps the last good value while refreshing. */
-export function usePoll<T>(path: string | null, ms = 6000): { data: T | null; error: string | null } {
-  const [data, setData] = useState<T | null>(null);
+export function usePoll<T>(path: string | null, ms = 6000): { data: T | null; error: string | null; fresh: boolean } {
+  const [state, setState] = useState<{ data: T | null; from: string | null }>({ data: null, from: null });
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!path) return;
     let live = true;
-    const load = () => api<T>(path).then((d) => { if (live) { setData(d); setError(null); } }).catch((e: Error) => { if (live) setError(e.message); });
+    const load = () => api<T>(path).then((d) => { if (live) { setState({ data: d, from: path }); setError(null); } }).catch((e: Error) => { if (live) setError(e.message); });
     void load();
     const t = setInterval(load, ms);
     return () => { live = false; clearInterval(t); };
   }, [path, ms]);
-  return { data, error };
+  // `fresh` is false while the value on screen still belongs to the previous path.
+  return { data: state.data, error, fresh: state.from === path };
 }
 
 // ------------------------------------------------------------------ formatting
@@ -127,7 +144,7 @@ export const STATUS: Record<string, { label: string; tone: Tone; icon: IconName;
 
 // ------------------------------------------------------------------ icons
 
-export type IconName = "check" | "clock" | "undo" | "alert" | "pulse" | "send" | "copy" | "ext" | "lock" | "info" | "shield" | "list" | "arrow" | "image" | "globe" | "plus";
+export type IconName = "check" | "clock" | "undo" | "alert" | "pulse" | "send" | "copy" | "ext" | "lock" | "info" | "shield" | "list" | "arrow" | "image" | "globe" | "plus" | "search" | "close";
 
 const PATHS: Record<IconName, ReactNode> = {
   check: <path d="M3.5 8.5l3 3 6-7" />,
@@ -145,6 +162,8 @@ const PATHS: Record<IconName, ReactNode> = {
   image: <><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.25" /><circle cx="5.9" cy="6.3" r="1.1" /><path d="M2.75 11.25l3.1-3 2.4 2.2 2-1.9 3 2.8" /></>,
   globe: <><circle cx="8" cy="8" r="5.75" /><path d="M2.25 8h11.5M8 2.25c1.8 1.6 2.6 3.5 2.6 5.75S9.8 12.15 8 13.75C6.2 12.15 5.4 10.25 5.4 8S6.2 3.85 8 2.25z" /></>,
   plus: <path d="M8 3.25v9.5M3.25 8h9.5" />,
+  search: <><circle cx="7.1" cy="7.1" r="4.35" /><path d="M10.4 10.4l3.1 3.1" /></>,
+  close: <path d="M4 4l8 8M12 4l-8 8" />,
   shield: <><path d="M8 2l5 1.75v4c0 3-2.1 5.2-5 6.25-2.9-1.05-5-3.25-5-6.25v-4L8 2z" /><path d="M5.75 8l1.6 1.6 3-3.2" /></>,
 };
 
@@ -173,6 +192,27 @@ export function Meter({ value, thin, label }: { value: number; thin?: boolean; l
     <div className={`meter${thin ? " thin" : ""}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value)} aria-label={label}>
       <span style={{ width: `${value}%` }} />
     </div>
+  );
+}
+
+/** One throw in a grid: what it has raised, how far along it is and how it stands. */
+export function ThrowTile({ l, now, about }: { l: ThrowCard; now: number; about?: boolean }) {
+  const open = l.status === "live";
+  const p = pct(l.raisedLamports, l.targetLamports);
+  return (
+    <Link to={`/launch/${l.id}`} className="card launch-card">
+      <div className="top">
+        <div className="who"><CoinMark symbol={l.symbol} image={l.image} /><div><div className="name">{l.name}</div><div className="sym">{l.symbol}</div></div></div>
+        <Chip status={l.status} />
+      </div>
+      {about && l.description && <p className="blurb">{l.description}</p>}
+      <div className="big num">{sol(l.raisedLamports)}<small>of {sol(l.targetLamports)} SOL</small></div>
+      <Meter value={p} thin label={`${l.name} raised`} />
+      <div className="foot">
+        <span>{p.toFixed(0)}% · {l.buyers} buyer{l.buyers === 1 ? "" : "s"}</span>
+        <span>{open ? `${countdown(l.deadline, now)} left` : `Opened ${when(l.createdAt)}`}</span>
+      </div>
+    </Link>
   );
 }
 

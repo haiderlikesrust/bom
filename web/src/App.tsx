@@ -1,5 +1,6 @@
 import { BRAND } from "./brand";
 import { Docs } from "./Docs";
+import { Explore } from "./Explore";
 import { Home } from "./Home";
 import { Launch } from "./Launch";
 import { LaunchPage } from "./LaunchPage";
@@ -20,6 +21,7 @@ export function App() {
   const launch = /^\/launch\/([^/]+)\/?$/.exec(path);
   const isDocs = path.startsWith("/docs");
   const isNew = /^\/launch\/?$/.test(path);
+  const isExplore = /^\/explore\/?$/.test(path) || launch !== null;
   const token = usePoll<SiteConfig>("/config", 300_000).data?.platformToken ?? null;
   return (
     <>
@@ -28,14 +30,14 @@ export function App() {
           <Link to="/" className="brand"><img src="/mark.svg" alt="" />{BRAND.name}</Link>
           {token && <span className="topbar-token"><TokenChip token={token} /></span>}
           <nav className="nav" aria-label="Main">
-            <Link to="/" className={!isDocs && !isNew ? "on" : ""}>Throws</Link>
+            <Link to="/explore" className={isExplore ? "on" : ""}>Explore</Link>
             <Link to="/launch" className={isNew ? "on" : ""}>Launch</Link>
             <Link to="/docs" className={isDocs ? "on" : ""}><span className="wide">How it works</span><span className="narrow">Docs</span></Link>
           </nav>
         </div>
       </header>
       <main>
-        {launch ? <LaunchPage id={decodeURIComponent(launch[1]!)} /> : isNew ? <Launch /> : isDocs ? <Docs /> : <Home />}
+        {launch ? <LaunchPage id={decodeURIComponent(launch[1]!)} /> : isNew ? <Launch /> : isDocs ? <Docs /> : isExplore ? <Explore /> : <Home />}
       </main>
       <footer className="footer">
         <div className="wrap">
@@ -45,7 +47,7 @@ export function App() {
             {token && <p style={{ marginTop: 12 }}><TokenChip token={token} /></p>}
           </div>
           <nav className="footer-links" aria-label="Footer">
-            <Link to="/">Throws</Link>
+            <Link to="/explore">Explore throws</Link>
             <Link to="/launch">Launch a throw</Link>
             <Link to="/docs">How it works</Link>
             <Link to="/docs#custody">Who holds the money</Link>

@@ -8,6 +8,7 @@ import { buildBuyInstructions } from "../chain/meteora";
 import type { Config } from "../core/config";
 import { big, type Db } from "../db/db";
 import { getLaunch, launchTotals, walletLedger } from "../ledger/ledger";
+import { exploreThrows, parseExploreQuery, siteStats } from "./explore";
 import { parseThrowInput } from "../throws/input";
 import { launchSetup, nextThrowStep, prepareThrow, submitThrow, throwTerms } from "../throws/service";
 
@@ -177,6 +178,12 @@ export async function buildServer(db: Db, cfg: Config, conn?: Connection): Promi
     const r = await db.query<{ id: string }>(`SELECT id FROM launches WHERE status <> 'draft' ORDER BY created_at DESC`);
     return Promise.all(r.rows.map((x) => summary(db, x.id)));
   });
+
+  /** The explore page: a page of throws, searched, filtered and sorted in the database. */
+  app.get<{ Querystring: Record<string, unknown> }>("/api/explore", async (req) => exploreThrows(db, parseExploreQuery(req.query)));
+
+  /** Totals across every throw, for the home page. */
+  app.get("/api/stats", async () => siteStats(db));
 
   app.get<{ Params: { id: string } }>("/api/launches/:id", async (req) => summary(db, req.params.id));
 

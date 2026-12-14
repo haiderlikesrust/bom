@@ -1,31 +1,11 @@
-import { useState } from "react";
 import { BRAND } from "./brand";
-import { Chip, CoinMark, countdown, Icon, Link, Meter, pct, sol, STATUS, useNow, usePoll, type IconName, type Launch } from "./lib";
+import { CoinMark, countdown, Icon, Link, Meter, pct, sol, ThrowTile, useNow, usePoll, type ExplorePage, type IconName, type SiteStats, type ThrowCard } from "./lib";
 
-const BONDED = ["launched", "airdropping", "complete"];
-const sum = (xs: string[]) => xs.reduce((a, x) => a + BigInt(x), 0n).toString();
-
-function LaunchCard({ l, now }: { l: Launch; now: number }) {
-  const open = l.status === "live";
-  const p = pct(l.raisedLamports, l.targetLamports);
-  return (
-    <Link to={`/launch/${l.id}`} className="card launch-card">
-      <div className="top">
-        <div className="who"><CoinMark symbol={l.symbol} image={l.image} /><div><div className="name">{l.name}</div><div className="sym">{l.symbol}</div></div></div>
-        <Chip status={l.status} />
-      </div>
-      <div className="big num">{sol(l.raisedLamports)}<small>of {sol(l.targetLamports)} SOL</small></div>
-      <Meter value={p} thin label={`${l.name} raised`} />
-      <div className="foot">
-        <span>{p.toFixed(0)}% · {l.buyers} buyer{l.buyers === 1 ? "" : "s"}</span>
-        <span>{open ? `${countdown(l.deadline, now)} left` : (STATUS[l.status]?.label ?? l.status)}</span>
-      </div>
-    </Link>
-  );
-}
+/** How many throws the home page shows before sending people to the full list. */
+const LATEST = 6;
 
 /** The hero's right-hand side: the throw that is open now, or the two outcomes when none is. */
-function Featured({ l, now }: { l: Launch | undefined; now: number }) {
+function Featured({ l, now }: { l: ThrowCard | undefined; now: number }) {
   if (!l) {
     return (
       <div className="card featured">
@@ -62,18 +42,12 @@ const FEATURES: { icon: IconName; title: string; body: string }[] = [
 ];
 
 export function Home() {
-  const { data, error } = usePoll<Launch[]>("/launches", 8000);
+  const { data, error } = usePoll<ExplorePage>(`/explore?limit=${LATEST}`, 8000);
+  // The open throw that has raised the most goes in the hero.
+  const live = usePoll<ExplorePage>("/explore?status=open&sort=raised&limit=1", 8000).data?.items[0];
+  const stats = usePoll<SiteStats>("/stats", 15_000).data;
   const now = useNow(1000);
-  const [filter, setFilter] = useState<"all" | "open" | "done">("all");
-  const launches = data ?? [];
-  const simulated = launches.some((l) => l.cluster === "simulated");
-  const live = launches.find((l) => l.status === "live");
-  const shown = launches.filter((l) => filter === "all" || (filter === "open") === (l.status === "live"));
-
-  const raised = sum(launches.map((l) => l.raisedLamports));
-  const refunded = sum(launches.flatMap((l) => l.payouts.filter((p) => p.kind === "refund").map((p) => p.total)));
-  const bonded = launches.filter((l) => BONDED.includes(l.status)).length;
-  const buyers = launches.reduce((a, l) => a + l.buyers, 0);
+  const shown = data?.items ?? [];
 
   return (
     <>
@@ -86,7 +60,7 @@ export function Home() {
               coin launches and is airdropped to you. If it does not, you are refunded exactly the SOL you paid.
             </p>
             <div className="cta">
-              <a className="btn primary lg" href="#launches">See open throws<Icon name="arrow" /></a>
+              <Link className="btn primary lg" to="/explore">Explore throws<Icon name="arrow" /></Link>
               <Link className="btn ghost lg" to="/launch"><Icon name="plus" />Launch a throw</Link>
             </div>
             <ul className="trust">
@@ -100,13 +74,13 @@ export function Home() {
       </section>
 
       <div className="wrap">
-        {launches.length > 0 && (
+        {stats && stats.throws > 0 && (
           <section className="statband card" aria-label="Totals across throws">
-            <div><div className="v num">{sol(raised, 1)}<small>SOL</small></div><div className="k">Raised across throws</div></div>
-            <div><div className="v num">{sol(refunded, 1)}<small>SOL</small></div><div className="k">Refunded to buyers</div></div>
-            <div><div className="v num">{bonded}</div><div className="k">Throws bonded</div></div>
-            <div><div className="v num">{buyers}</div><div className="k">Buyers</div></div>
-            {simulated && <span className="chip plain statband-note"><Icon name="info" />Simulated demo data</span>}
+            <div><div className="v num">{sol(stats.raisedLamports, 1)}<small>SOL</small></div><div className="k">Raised across throws</div></div>
+            <div><div className="v num">{sol(stats.refundedLamports, 1)}<small>SOL</small></div><div className="k">Refunded to buyers</div></div>
+            <div><div className="v num">{stats.bonded}</div><div className="k">Throws bonded</div></div>
+            <div><div className="v num">{stats.buyers}</div><div className="k">Buyers</div></div>
+            {stats.simulated && <span className="chip plain statband-note"><Icon name="info" />Simulated demo data</span>}
           </section>
         )}
 
@@ -155,24 +129,16 @@ export function Home() {
           <div className="sec-head row">
             <div>
               <div className="eyebrow">Throws</div>
-              <h2>Open and past throws</h2>
+              <h2>Latest throws</h2>
             </div>
-            <div className="tabs" role="tablist" aria-label="Filter throws">
-              {(["all", "open", "done"] as const).map((f) => (
-                <button key={f} role="tab" aria-selected={filter === f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
-                  {f === "all" ? "All" : f === "open" ? "Open" : "Finished"}
-                </button>
-              ))}
-            </div>
+            <Link className="btn ghost" to="/explore">{data && data.total > shown.length ? `See all ${data.total}` : "Explore all"}<Icon name="arrow" /></Link>
           </div>
           {error && !data && <div className="banner bad"><Icon name="alert" /><div>Could not reach the status API: {error}</div></div>}
           {data && shown.length === 0 && (
-            <div className="card empty">
-              {filter === "open" ? "No throw is open right now." : "No throws yet."} <Link to="/launch">Launch one</Link>
-            </div>
+            <div className="card empty">No throws yet. <Link to="/launch">Launch one</Link></div>
           )}
           <div className="grid cols-3">
-            {shown.map((l) => <LaunchCard key={l.id} l={l} now={now} />)}
+            {shown.map((l) => <ThrowTile key={l.id} l={l} now={now} />)}
           </div>
         </section>
 
