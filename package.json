@@ -1,0 +1,14 @@
+{
+  "name": "refund-launchpad",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "test": "pnpm --filter @refund/backend test",
+    "typecheck": "pnpm -r typecheck",
+    "op": "pnpm --filter @refund/backend op",
+    "watcher": "pnpm --filter @refund/backend watcher",
+    "api": "pnpm --filter @refund/backend api",
+    "web": "pnpm --filter @refund/web dev",
+    "demo": "pnpm --filter @refund/backend demo"
+  }
+}

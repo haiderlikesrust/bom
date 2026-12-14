@@ -1,0 +1,49 @@
+import "dotenv/config";
+import { z } from "zod";
+
+const bool = z.string().transform((v) => ["1", "true", "yes"].includes(v.toLowerCase()));
+
+const Env = z.object({
+  CLUSTER: z.string().default("mainnet-beta"),
+  RPC_URL: z.string().default("https://api.mainnet-beta.solana.com"),
+  WS_URL: z.string().optional(),
+  DATABASE_URL: z.string().default("pglite://.pglite"),
+
+  // Keys. None of these can move presale funds: custody is the Squads vault.
+  DEPLOYER_KEYPAIR: z.string().optional(), // creates the placeholder mint and the pool, then holds nothing
+  FREEZER_KEYPAIR: z.string().optional(), // freeze authority of the placeholder; can only freeze/thaw
+  BOT_KEYPAIR: z.string().optional(), // Squads member with Initiate + Execute only (no Vote)
+
+  MULTISIG: z.string().optional(),
+  VAULT_INDEX: z.coerce.number().int().default(0),
+
+  USE_JITO: bool.default(true),
+  JITO_BLOCK_ENGINE_URL: z.string().default("https://mainnet.block-engine.jito.wtf"),
+  JITO_TIP_LAMPORTS: z.coerce.number().int().default(200_000),
+  PRIORITY_FEE_MICROLAMPORTS: z.coerce.number().int().default(50_000),
+
+  POOL_FEE_BPS: z.coerce.number().int().min(1).max(1000).default(50),
+  BUY_SLIPPAGE_BPS: z.coerce.number().int().min(1).max(5000).default(50),
+  REFUND_CHUNK_SIZE: z.coerce.number().int().min(1).max(20).default(10),
+  AIRDROP_CHUNK_SIZE: z.coerce.number().int().min(1).max(8).default(4),
+
+  API_PORT: z.coerce.number().int().default(8787),
+  // The platform's own token, shown on the site as its contract address. Optional.
+  PLATFORM_TOKEN_MINT: z.string().optional(),
+  PLATFORM_TOKEN_TICKER: z.string().optional(),
+  PUBLIC_BASE_URL: z.string().default("http://localhost:8787"),
+  POLL_INTERVAL_MS: z.coerce.number().int().default(2500),
+  SWEEP_INTERVAL_MS: z.coerce.number().int().default(60_000),
+});
+
+export type Config = z.infer<typeof Env>;
+
+let cached: Config | undefined;
+export function config(): Config {
+  cached ??= Env.parse(process.env);
+  return cached;
+}
+
+export function explorerTx(sig: string, cluster = config().CLUSTER): string {
+  return `https://solscan.io/tx/${sig}${cluster === "mainnet-beta" ? "" : `?cluster=${cluster}`}`;
+}
