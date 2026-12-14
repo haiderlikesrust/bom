@@ -2,7 +2,8 @@
 # One image: the status API, which also serves the built web app from the same origin. Dokploy runs it
 # as a Swarm service and updates it start-first, so the new version takes over before the old one stops
 # (docs/DOKPLOY.md). The same image runs the watcher when ROLE=watcher.
-FROM node:22-bookworm-slim AS base
+# Node 26: the version the code and its SDKs are tested on. Node 22 cannot load the pump.fun SDK's ES module build.
+FROM node:26-bookworm-slim AS base
 RUN npm install -g pnpm@10.11.0 --no-audit --no-fund
 WORKDIR /app
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
@@ -18,7 +19,7 @@ RUN pnpm --filter @refund/web build
 FROM base AS production-dependencies
 RUN pnpm install --frozen-lockfile --prod --filter @refund/backend
 
-FROM node:22-bookworm-slim AS app
+FROM node:26-bookworm-slim AS app
 WORKDIR /app
 # STATIC_DIR is filled at start (deploy/publish-static.mjs); a Dokploy volume there keeps earlier builds' files.
 ENV NODE_ENV=production PORT=3000 HOST=0.0.0.0 WEB_DIST=/app/web/dist STATIC_DIR=/app/static/assets
