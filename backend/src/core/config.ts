@@ -48,11 +48,12 @@ export type Config = z.infer<typeof Env>;
 let cached: Config | undefined;
 /** Settings read from the given variables instead of the process environment (tests and tools). */
 export function parseConfig(env: Record<string, string | undefined>): Config {
-  return Env.parse(env);
+  // A variable left blank ("RPC_URL=") counts as not set, so a filled-in template with gaps still gets the defaults.
+  return Env.parse(Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined && v.trim() !== "")));
 }
 
 export function config(): Config {
-  cached ??= Env.parse(process.env);
+  cached ??= parseConfig(process.env);
   return cached;
 }
 

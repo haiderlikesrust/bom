@@ -82,6 +82,8 @@ while true; do curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://u
    domain, and the environment `ROLE=watcher`, `CLUSTER`, `DATABASE_URL`, `RPC_URL` and `FREEZER_KEYPAIR` (the
    freezer wallet's private key: the base58 string a wallet app exports, or a JSON array). It follows every throw by itself, starting within seconds of one being listed, so it must
    be running **before** the launch page is switched on: without it nothing is recorded and no account is locked.
+   In production it refuses to start, with a message in its logs, until `DATABASE_URL` and `FREEZER_KEYPAIR` are both
+   set; a variable left blank counts as not set.
    Give it the same Update Config; two watchers overlapping for a few seconds is safe, because ledger writes are
    idempotent and an account can only be frozen once.
 5. **Launch page**: set `TREASURY_PUBKEY` and `FREEZER_PUBKEY` (addresses, not keys) on the site application and

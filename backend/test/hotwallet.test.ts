@@ -244,3 +244,15 @@ describe("wallet keys from settings", () => {
     expect(() => addressOf(Keypair.generate().publicKey.toBase58(), secret, "TREASURY")).toThrow(/TREASURY_PUBKEY is not the address of TREASURY_KEYPAIR/);
   });
 });
+
+describe("settings", () => {
+  it("treats a variable left blank as not set", async () => {
+    const { parseConfig } = await import("../src/core/config");
+    const cfg = parseConfig({ RPC_URL: "", DATABASE_URL: "  ", FREEZER_KEYPAIR: "", PLATFORM_TOKEN_MINT: "", POOL_FEE_BPS: "" });
+    expect(cfg.RPC_URL).toBe("https://api.mainnet-beta.solana.com");
+    expect(cfg.DATABASE_URL).toBe("pglite://.pglite");
+    expect(cfg.FREEZER_KEYPAIR).toBeUndefined();
+    expect(cfg.PLATFORM_TOKEN_MINT).toBeUndefined();
+    expect(cfg.POOL_FEE_BPS).toBe(50);
+  });
+});

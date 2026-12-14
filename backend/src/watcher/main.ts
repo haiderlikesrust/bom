@@ -1,6 +1,6 @@
 import { Connection } from "@solana/web3.js";
 import { config } from "../core/config";
-import { loadKeypair } from "../chain/keys";
+import { addressOf, loadKeypair } from "../chain/keys";
 import { migrate, openDb } from "../db/db";
 import { Watcher } from "./service";
 import { Supervisor } from "./supervisor";
@@ -9,6 +9,19 @@ import { Supervisor } from "./supervisor";
 const launchId = process.argv[2] ?? process.env.LAUNCH_ID;
 
 const cfg = config();
+if (process.env.NODE_ENV === "production") {
+  // In production a watcher that cannot lock accounts, or that writes to a database nobody else reads, is worse than none.
+  const missing = [
+    cfg.DATABASE_URL.startsWith("pglite") && "DATABASE_URL (the same Postgres the site uses)",
+    !cfg.FREEZER_KEYPAIR && "FREEZER_KEYPAIR (the freezer wallet's private key)",
+  ].filter(Boolean);
+  if (missing.length) {
+    console.error(`[watcher] not started. Set ${missing.join(" and ")}, then deploy again.`);
+    process.exit(1);
+  }
+}
+// Fails here, before anything is watched, if the key is not the one the site lists throws under.
+addressOf(cfg.FREEZER_PUBKEY, cfg.FREEZER_KEYPAIR, "FREEZER");
 const db = await openDb(cfg.DATABASE_URL);
 await migrate(db);
 const conn = new Connection(cfg.RPC_URL, { commitment: "confirmed", wsEndpoint: cfg.WS_URL });
