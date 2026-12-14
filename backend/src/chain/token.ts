@@ -54,7 +54,7 @@ export function createMetadataV3Instruction(a: {
  * The placeholder: a legacy SPL Token mint (Meteora DAMM v2 always accepts
  * those) whose whole supply is minted once to the deployer for the pool
  * deposit. Mint authority is then burned; the freeze authority is the watcher's
- * freezer key; metadata is owned by the multisig vault.
+ * freezer key; metadata is owned by the treasury wallet.
  */
 export async function placeholderMintInstructions(conn: Connection, a: {
   mint: Keypair; deployer: PublicKey; freezer: PublicKey; metadataAuthority: PublicKey;

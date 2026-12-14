@@ -54,7 +54,7 @@ export function App() {
             <Link to="/docs#verify">Verify it yourself</Link>
             <Link to="/docs#risks">Risks</Link>
           </nav>
-          <p className="footer-note">No custom contract: SPL Token, Meteora, pump.fun and Squads. Nothing here is financial advice.</p>
+          <p className="footer-note">No custom contract: SPL Token, Meteora and pump.fun. Nothing here is financial advice.</p>
         </div>
       </footer>
     </>

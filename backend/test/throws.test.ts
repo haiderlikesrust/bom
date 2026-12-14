@@ -72,15 +72,15 @@ describe("the creator's refund bond", () => {
 
 describe("the checks before a throw is listed", () => {
   const e: ExpectedThrow = {
-    mint: "Mint", vault: "Vault", freezer: "Freezer", supply: 793_100_000_000_000n, decimals: 6, sqrtMinPrice: 10n, sqrtMaxPrice: 90n,
+    mint: "Mint", treasury: "Treasury", freezer: "Freezer", supply: 793_100_000_000_000n, decimals: 6, sqrtMinPrice: 10n, sqrtMaxPrice: 90n,
     liquidity: 5_000n, pool: "Pool", wsolMint: "Wsol",
   };
   const good = (): ObservedThrow => ({
     mint: { supply: e.supply, decimals: 6, mintAuthority: null, freezeAuthority: "Freezer" },
-    metadataUpdateAuthority: "Vault",
+    metadataUpdateAuthority: "Treasury",
     pool: { tokenAMint: "Mint", tokenBMint: "Wsol", sqrtMinPrice: 10n, sqrtMaxPrice: 90n, liquidity: 5_000n, collectFeeMode: 1, protocolFeePercent: 20 },
     position: { pool: "Pool", liquidity: 5_000n },
-    positionNftOwner: "Vault",
+    positionNftOwner: "Treasury",
   });
 
   it("pass a throw that is exactly what was prepared", () => {
@@ -96,7 +96,7 @@ describe("the checks before a throw is listed", () => {
     ["a pool for another token", (o) => { o.pool!.tokenAMint = "Other"; }, /does not pair/],
     ["fees taken in the placeholder", (o) => { o.pool!.collectFeeMode = 0; }, /fee in SOL/],
     ["a protocol share the bond does not cover", (o) => { o.pool!.protocolFeePercent = 50; }, /protocol fee share/],
-    ["liquidity the creator still owns", (o) => { o.positionNftOwner = "Creator"; }, /not owned by the multisig vault/],
+    ["liquidity the creator still owns", (o) => { o.positionNftOwner = "Creator"; }, /not owned by the platform's treasury/],
     ["someone else's liquidity in the pool", (o) => { o.position!.liquidity = 4_000n; }, /does not own/],
     ["a position in another pool", (o) => { o.position!.pool = "Elsewhere"; }, /another pool/],
     ["metadata the creator can rewrite", (o) => { o.metadataUpdateAuthority = "Creator"; }, /metadata/],
@@ -123,12 +123,16 @@ describe("the launch API without a chain connection", () => {
     expect((await app.inject({ url: "/api/throws/terms" })).statusCode).toBe(400);
   });
 
-  it("needs the multisig and the freeze authority's address before it switches on, and never the key", () => {
+  it("needs the treasury's and the freeze authority's addresses before it switches on, and never a key", () => {
+    const FREEZER = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
     expect(launchSetup(config({}))).toBeNull();
-    expect(launchSetup(config({ MULTISIG: WALLET }))).toBeNull();
-    const s = launchSetup(config({ MULTISIG: WALLET, FREEZER_PUBKEY: "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM" }));
-    expect(s?.freezer.toBase58()).toBe("9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM");
-    expect(s?.vault.toBase58()).not.toBe(WALLET);
+    expect(launchSetup(config({ TREASURY_PUBKEY: WALLET }))).toBeNull();
+    expect(launchSetup(config({ FREEZER_PUBKEY: FREEZER }))).toBeNull();
+    const s = launchSetup(config({ TREASURY_PUBKEY: WALLET, FREEZER_PUBKEY: FREEZER }));
+    expect(s?.treasury.toBase58()).toBe(WALLET);
+    expect(s?.freezer.toBase58()).toBe(FREEZER);
+    // One wallet doing both jobs would put the key that moves funds on the watcher.
+    expect(() => launchSetup(config({ TREASURY_PUBKEY: WALLET, FREEZER_PUBKEY: WALLET }))).toThrow(/two different wallets/);
   });
 
   it("serves an uploaded image from the database and builds the real coin's metadata from the form", async () => {

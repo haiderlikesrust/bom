@@ -3,13 +3,12 @@ import { CpAmm } from "@meteora-ag/cp-amm-sdk";
 import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID, unpackMint } from "@solana/spl-token";
 import { Connection, Keypair, PublicKey, SystemProgram, VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
-import { loadKeypair } from "../chain/keys";
+import { addressOf } from "../chain/keys";
 import {
   createPresalePool, derivePositionAddress, derivePositionNftAccount, PLACEHOLDER_DECIMALS, toBig, TOKEN_2022_PROGRAM_ID,
 } from "../chain/meteora";
 import { fetchPumpQuote, presaleTargetLamports } from "../chain/pump";
 import { buildTx, confirm } from "../chain/send";
-import { vaultPda } from "../chain/squads";
 import { METADATA_PROGRAM_ID, metadataPda, placeholderMintInstructions } from "../chain/token";
 import type { Config } from "../core/config";
 import { feeLamports, poolShape, solToLamports, type PoolShape } from "../core/curve";
@@ -18,29 +17,27 @@ import { getLaunch, logTx, raiseFlag } from "../ledger/ledger";
 import { creatorBondLamports, throwId, throwProblems, type ExpectedThrow, type ObservedThrow, type ThrowInput } from "./input";
 
 export interface LaunchSetup {
-  multisig: PublicKey;
-  vault: PublicKey;
+  treasury: PublicKey;
   freezer: PublicKey;
 }
 
 /**
  * What the site needs before it can let anyone open a throw: where the
- * liquidity position goes (the multisig vault) and who may freeze. Addresses
- * only. The API never holds a key that can move, mint or freeze anything.
+ * liquidity position goes (the treasury wallet) and who may freeze. Addresses
+ * are enough: the API builds transactions for the creator to sign and never
+ * signs with either key itself.
  */
 export function launchSetup(cfg: Config): LaunchSetup | null {
-  if (!cfg.MULTISIG) return null;
-  const freezer = cfg.FREEZER_PUBKEY
-    ? new PublicKey(cfg.FREEZER_PUBKEY)
-    : cfg.FREEZER_KEYPAIR ? loadKeypair(cfg.FREEZER_KEYPAIR, "FREEZER_KEYPAIR").publicKey : null;
-  if (!freezer) return null;
-  const multisig = new PublicKey(cfg.MULTISIG);
-  return { multisig, vault: vaultPda(multisig, cfg.VAULT_INDEX), freezer };
+  const treasury = addressOf(cfg.TREASURY_PUBKEY, cfg.TREASURY_KEYPAIR, "TREASURY");
+  const freezer = addressOf(cfg.FREEZER_PUBKEY, cfg.FREEZER_KEYPAIR, "FREEZER");
+  if (!treasury || !freezer) return null;
+  if (treasury.equals(freezer)) throw new Error("the treasury and the freezer must be two different wallets");
+  return { treasury, freezer };
 }
 
 function requireSetup(cfg: Config): LaunchSetup {
   const s = launchSetup(cfg);
-  if (!s) throw new Error("Launching is not switched on yet: the custody multisig and freeze authority are not configured.");
+  if (!s) throw new Error("Launching is not switched on yet: the treasury wallet and freeze authority are not configured.");
   return s;
 }
 
@@ -107,11 +104,11 @@ async function setCreateRefs(db: Db, id: string, patch: Partial<CreateRefs>): Pr
 async function buildPoolTx(conn: Connection, cfg: Config, setup: LaunchSetup, creator: PublicKey, mint: PublicKey, shape: PoolShape, bond: bigint) {
   const positionNft = Keypair.generate();
   const pool = await createPresalePool(conn, {
-    deployer: creator, vault: setup.vault, placeholderMint: mint, shape, feeBps: cfg.POOL_FEE_BPS, positionNft,
+    deployer: creator, owner: setup.treasury, placeholderMint: mint, shape, feeBps: cfg.POOL_FEE_BPS, positionNft,
   });
   const ixs = [...pool.instructions];
   // The refund bond travels with the pool: either both exist or neither does.
-  if (bond > 0n) ixs.push(SystemProgram.transfer({ fromPubkey: creator, toPubkey: setup.vault, lamports: bond }));
+  if (bond > 0n) ixs.push(SystemProgram.transfer({ fromPubkey: creator, toPubkey: setup.treasury, lamports: bond }));
   const built = await buildTx(conn, creator, ixs, [positionNft], { cuLimit: 500_000, priorityMicroLamports: cfg.PRIORITY_FEE_MICROLAMPORTS });
   return { ...built, pool: pool.pool, positionNft: positionNft.publicKey, liquidity: pool.liquidity };
 }
@@ -130,7 +127,7 @@ async function pruneAbandoned(db: Db): Promise<void> {
  * Step one of opening a throw. Stores the image and a draft, and returns two
  * transactions for the creator's wallet: one creates the locked placeholder
  * token, the other deposits its whole supply into the pool, hands the
- * liquidity position to the multisig vault and posts the refund bond. The
+ * liquidity position to the treasury wallet and posts the refund bond. The
  * creator pays for and signs both. The only keys this server uses are the two
  * brand-new account addresses, which exist for this request alone and control
  * nothing afterwards.
@@ -146,7 +143,7 @@ export async function prepareThrow(db: Db, conn: Connection, cfg: Config, input:
 
   const mint = Keypair.generate();
   const mintIxs = await placeholderMintInstructions(conn, {
-    mint, deployer: creator, freezer: setup.freezer, metadataAuthority: setup.vault,
+    mint, deployer: creator, freezer: setup.freezer, metadataAuthority: setup.treasury,
     name: `LOCKED THROW - ${input.symbol}`.slice(0, 32), symbol: `${input.symbol}-LOCK`.slice(0, 10),
     uri: `${cfg.PUBLIC_BASE_URL}/api/launches/${id}/metadata.json`,
     supply: terms.shape.placeholderAmount, decimals: PLACEHOLDER_DECIMALS,
@@ -165,10 +162,10 @@ export async function prepareThrow(db: Db, conn: Connection, cfg: Config, input:
     await q.query(`INSERT INTO images (id, mime, bytes, size) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING`,
       [input.image.id, input.image.mime, input.image.bytes, input.image.bytes.length]);
     await q.query(
-      `INSERT INTO launches (id, name, symbol, cluster, status, placeholder_mint, multisig, vault, freezer, deadline,
+      `INSERT INTO launches (id, name, symbol, cluster, status, placeholder_mint, treasury, freezer, deadline,
          target_lamports, sellout_lamports, pool_fee_bps, position_nft, description, website, x_url, image_id, creator, refs)
-       VALUES ($1,$2,$3,$4,'draft',$5,$6,$7,$8, now() + make_interval(mins => $9::int), $10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb)`,
-      [id, input.name, input.symbol, cfg.CLUSTER, mint.publicKey.toBase58(), setup.multisig.toBase58(), setup.vault.toBase58(),
+       VALUES ($1,$2,$3,$4,'draft',$5,$6,$7, now() + make_interval(mins => $8::int), $9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)`,
+      [id, input.name, input.symbol, cfg.CLUSTER, mint.publicKey.toBase58(), setup.treasury.toBase58(),
         setup.freezer.toBase58(), cfg.THROW_DURATION_MINUTES, terms.targetLamports.toString(), terms.shape.selloutLamports.toString(),
         cfg.POOL_FEE_BPS, poolTx.positionNft.toBase58(), input.description, input.website, input.xUrl, input.image.id, input.wallet,
         JSON.stringify({ create })]);
@@ -264,7 +261,7 @@ export async function activateThrow(db: Db, conn: Connection, cfg: Config, id: s
   const pool = new PublicKey(c.pool);
   const positionNft = new PublicKey(l.position_nft);
   const expected: ExpectedThrow = {
-    mint: mint.toBase58(), vault: setup.vault.toBase58(), freezer: setup.freezer.toBase58(), supply: big(c.placeholderAmount),
+    mint: mint.toBase58(), treasury: setup.treasury.toBase58(), freezer: setup.freezer.toBase58(), supply: big(c.placeholderAmount),
     decimals: PLACEHOLDER_DECIMALS, sqrtMinPrice: big(c.sqrtMinPrice), sqrtMaxPrice: big(c.sqrtMaxPrice), liquidity: big(c.liquidity),
     pool: pool.toBase58(), wsolMint: NATIVE_MINT.toBase58(),
   };
@@ -281,10 +278,10 @@ export async function activateThrow(db: Db, conn: Connection, cfg: Config, id: s
        WHERE id=$1 AND status='draft' RETURNING id`,
       [id, pool.toBase58(), tokenVault.toBase58(), derivePositionAddress(positionNft).toBase58(), c.bondLamports, cfg.THROW_DURATION_MINUTES]);
     if (!r.rows.length) return;
-    // The pool's own token account and the vault's are never frozen: the withdrawal needs both. The creator's is frozen like anyone's.
+    // The pool's own token account and the treasury's are never frozen: the withdrawal needs both. The creator's is frozen like anyone's.
     const exempt: [string, string][] = [
       [tokenVault.toBase58(), "pool"],
-      [getAssociatedTokenAddressSync(mint, setup.vault, true).toBase58(), setup.vault.toBase58()],
+      [getAssociatedTokenAddressSync(mint, setup.treasury, true).toBase58(), setup.treasury.toBase58()],
     ];
     for (const [address, owner] of exempt) {
       await q.query(

@@ -39,7 +39,7 @@ async function summary(db: Db, id: string) {
     raisedLamports: s(t.principalLamports), paidLamports: s(t.buysLamports - t.sellsLamports),
     buyers: t.buyers, swaps: t.swapCount, frozenAccounts: Number(frozen.rows[0]?.n ?? 0),
     addresses: {
-      placeholderMint: l.placeholder_mint, pool: l.pool, multisig: l.multisig, vault: l.vault, freezer: l.freezer,
+      placeholderMint: l.placeholder_mint, pool: l.pool, treasury: l.treasury ?? l.vault ?? null, freezer: l.freezer,
       realMint: l.real_mint,
     },
     realCoin: l.real_mint ? { mint: l.real_mint, name: l.real_name, symbol: l.real_symbol, tokensBought: l.real_tokens_bought } : null,
@@ -72,7 +72,8 @@ export function rateLimiter(max: number, windowMs: number): (key: string, now?: 
 /**
  * The public API behind the site. It reads the ledger, builds unsigned
  * transactions for a visitor's own wallet to sign, and relays the ones a
- * creator signed to open a throw. It holds no key that can move funds.
+ * creator signed to open a throw. It signs nothing itself: the treasury key
+ * that moves funds is only ever loaded by the operator commands.
  */
 export async function buildServer(db: Db, cfg: Config, conn?: Connection): Promise<FastifyInstance> {
   // Behind the host's reverse proxy the client address is in X-Forwarded-For.
@@ -250,14 +251,13 @@ export async function buildServer(db: Db, cfg: Config, conn?: Connection): Promi
         `Locked placeholder for the ${l.name} throw (a refund-if-not-bonded launch round). NOT the real coin and NOT tradable: accounts are frozen after purchase. ` +
         `Refund if not bonded: if the throw does not reach its target by ${deadline}, every buyer is refunded exactly the SOL they paid. ` +
         `If it does, the real coin launches on pump.fun and is airdropped pro rata to holders of this placeholder. ` +
-        `Pool: ${l.pool}. Multisig vault (holds all funds): ${l.vault}. Multisig: ${l.multisig}. Status: ${cfg.PUBLIC_BASE_URL}/launch/${l.id}`,
+        `Pool: ${l.pool}. Treasury wallet (holds the funds after the throw ends): ${l.treasury ?? l.vault}. Status: ${cfg.PUBLIC_BASE_URL}/launch/${l.id}`,
       external_url: `${cfg.PUBLIC_BASE_URL}/launch/${l.id}`,
       attributes: [
         { trait_type: "Type", value: "Locked throw, refund if not bonded" },
         { trait_type: "Deadline", value: deadline },
         { trait_type: "Pool", value: l.pool },
-        { trait_type: "Multisig", value: l.multisig },
-        { trait_type: "Vault", value: l.vault },
+        { trait_type: "Treasury", value: l.treasury ?? l.vault },
       ],
     };
   });

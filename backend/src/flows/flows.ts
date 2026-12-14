@@ -44,7 +44,7 @@ export async function abortLaunch(db: Db, launchId: string, reason: string): Pro
   return { refundsFunded: rec.ok };
 }
 
-/** Records the multisig's liquidity withdrawal. Reconciliation runs separately, before any payout. */
+/** Records the treasury's liquidity withdrawal. Reconciliation runs separately, before any payout. */
 export async function recordWithdrawal(db: Db, launchId: string, lamports: bigint, signature: string): Promise<void> {
   await db.query(
     `UPDATE launches SET withdrawn_lamports=$2, withdraw_signature=$3, updated_at=now() WHERE id=$1`,
@@ -94,7 +94,7 @@ export async function buildAirdropRun(db: Db, launchId: string, chunkSize: numbe
   return run;
 }
 
-/** After a successful launch, SOL left in the vault goes back pro rata to net SOL paid. */
+/** After a successful launch, SOL left over in the treasury goes back pro rata to net SOL paid. */
 export async function buildSurplusRun(db: Db, launchId: string, surplusLamports: bigint, chunkSize: number): Promise<PayoutRun> {
   const l = await getLaunch(db, launchId);
   if (!["launched", "airdropping", "complete"].includes(l.status)) throw new Error("surplus is only paid after a successful launch");

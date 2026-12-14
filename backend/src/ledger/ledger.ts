@@ -45,7 +45,7 @@ export interface LaunchTotals {
   referralFeesLamports: bigint;
   /** SOL sitting in the pool as liquidity, pool fees excluded: progress toward target */
   principalLamports: bigint;
-  /** what the multisig position should return on withdraw + fee claim */
+  /** what the treasury's position should return on withdraw + fee claim */
   expectedWithdrawLamports: bigint;
   tokensOutstanding: bigint;
 }
@@ -130,7 +130,7 @@ export async function launchTotals(q: Queryable, launchId: string): Promise<Laun
   const buys = big(x.buys), sells = big(x.sells), lp = big(x.lp), protocol = big(x.protocol), referral = big(x.referral);
   // Pool fees are charged in SOL on both directions (collect-fee mode "only quote").
   // Meteora's protocol share and any referral share leave the pool for good; the LP
-  // share is claimable by the multisig position.
+  // share is claimable by the treasury's position.
   const expectedWithdraw = buys - sells - protocol - referral;
   return {
     swapCount: Number(x.n), buyers: Number(x.buyers),

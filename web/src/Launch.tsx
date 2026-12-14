@@ -162,7 +162,7 @@ export function Launch() {
           <div>
             {cfg.launch.reason === "demo"
               ? <><b>Launching is off in the demo.</b> This site is showing simulated data. You can fill in the form to see how it works, but nothing will be created.</>
-              : <><b>Launching is not switched on yet.</b> The custody multisig has not been set up on this site.</>}
+              : <><b>Launching is not switched on yet.</b> The treasury wallet has not been set up on this site.</>}
           </div>
         </div>
       )}
@@ -259,7 +259,7 @@ export function Launch() {
               <div className={`tl ${state(0)}`}><div className="dot"><Icon name={state(0) === "done" ? "check" : "lock"} /></div>
                 <div><div className="t">Your wallet creates the locked placeholder token</div><div className="d">Fixed supply, and nobody can ever mint more. Buyers get it as a receipt; it locks when it reaches them.</div></div></div>
               <div className={`tl ${state(1)}`}><div className="dot"><Icon name={state(1) === "done" ? "check" : "shield"} /></div>
-                <div><div className="t">Your wallet creates the pool</div><div className="d">The whole supply goes in. The liquidity belongs to the multisig vault from the first second, never to you.</div></div></div>
+                <div><div className="t">Your wallet creates the pool</div><div className="d">The whole supply goes in. The liquidity belongs to the platform's treasury wallet from the first second, never to you.</div></div></div>
               <div className={`tl ${state(2)}`}><div className="dot"><Icon name={state(2) === "done" ? "check" : "list"} /></div>
                 <div><div className="t">It is checked on chain</div><div className="d">Supply, authorities, price range and ownership must match exactly, or the throw is not listed.</div></div></div>
               <div className={`tl ${state(3)}`}><div className="dot"><Icon name={state(3) === "done" ? "check" : "clock"} /></div>

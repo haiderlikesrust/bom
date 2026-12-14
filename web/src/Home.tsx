@@ -35,7 +35,7 @@ function Featured({ l, now }: { l: ThrowCard | undefined; now: number }) {
 }
 
 const FEATURES: { icon: IconName; title: string; body: string }[] = [
-  { icon: "shield", title: "Multisig custody", body: "SOL sits in the pool, then in a multisig vault. Moving it takes at least two signers. No single key can." },
+  { icon: "shield", title: "A public treasury", body: "SOL sits in the pool, then in the platform's treasury wallet. Its address is on every launch page, so every move it makes can be checked." },
   { icon: "lock", title: "Locked on arrival", body: "Placeholder tokens are frozen seconds after you buy, so nobody can dump them and drain what buyers paid." },
   { icon: "list", title: "A public ledger", body: "Every wallet, every SOL paid and every refund or airdrop transaction is listed on the launch page." },
   { icon: "check", title: "Checked before payout", body: "SOL withdrawn must match the ledger to within a few lamports. If it does not, everything halts." },
@@ -64,7 +64,7 @@ export function Home() {
               <Link className="btn ghost lg" to="/launch"><Icon name="plus" />Launch a throw</Link>
             </div>
             <ul className="trust">
-              <li><Icon name="check" />Multisig custody</li>
+              <li><Icon name="check" />Refund if not bonded</li>
               <li><Icon name="check" />No custom contract</li>
               <li><Icon name="check" />Public ledger</li>
             </ul>
@@ -105,7 +105,7 @@ export function Home() {
               <h3>Target missed</h3>
               <p>The deadline passes below target.</p>
               <ul>
-                <li><Icon name="check" />All SOL is withdrawn to the multisig vault</li>
+                <li><Icon name="check" />All SOL is withdrawn to the treasury wallet</li>
                 <li><Icon name="check" />It is checked against the public ledger</li>
                 <li><Icon name="check" />You are sent exactly the SOL you paid, pool fee included</li>
               </ul>
@@ -145,7 +145,7 @@ export function Home() {
         <section className="sec">
           <div className="sec-head">
             <div className="eyebrow">Why it holds up</div>
-            <h2>Built so no one has to be trusted alone.</h2>
+            <h2>Built so every step can be checked.</h2>
           </div>
           <div className="grid features">
             {FEATURES.map((f) => (
@@ -161,7 +161,7 @@ export function Home() {
         <section className="cta-band">
           <div>
             <h2>Read exactly how it works, including what can go wrong.</h2>
-            <p>{BRAND.name} uses no custom contract, so refunds are carried out by multisig signers following a public ledger. The docs cover custody, fees, checks and risks in plain language.</p>
+            <p>{BRAND.name} uses no custom contract, so refunds are carried out by the platform from its treasury wallet, following a public ledger. The docs cover custody, fees, checks and risks in plain language.</p>
           </div>
           <div className="cta">
             <Link className="btn light lg" to="/docs">Read the docs<Icon name="arrow" /></Link>

@@ -4,13 +4,14 @@ import { getLaunch, logTx } from "../ledger/ledger";
 import { getRun, manifestHash, runItems, type PayoutItem, type PayoutRun } from "./manifest";
 
 /**
- * How a payout touches the chain. The production implementation is a Squads
- * batch: one multisig-approved proposal whose transactions each execute at
- * most once, in order. The engine never assumes that guarantee; it asks the
- * chain before every send.
+ * How a payout touches the chain. The production implementation pays from the
+ * treasury hot wallet and records every transaction before sending it, so a
+ * chunk is sent again only when its previous transaction provably did not
+ * land. The engine never assumes that guarantee; it asks the chain before
+ * every send.
  */
 export interface PayoutExecutor {
-  /** Has the multisig approved this run's proposal? */
+  /** Has whoever must sign off on this run done so? (A hot wallet has no such step and answers yes.) */
   isApproved(run: PayoutRun): Promise<boolean>;
   /** Chain truth for one chunk. `signature` is returned when it can be recovered. */
   chunkState(run: PayoutRun, chunkIndex: number): Promise<{ executed: boolean; signature?: string }>;
@@ -57,7 +58,7 @@ export async function runPayout(db: Db, runId: number, executor: PayoutExecutor)
     return { runId, status: "done", confirmedChunks: run.chunkCount, recoveredChunks: 0, totalChunks: run.chunkCount };
   }
   if (run.status === "halted") throw new PayoutHalted(`run ${runId} is halted`);
-  if (run.status === "built") throw new Error(`run ${runId} has not been proposed to the multisig yet`);
+  if (run.status === "built") throw new Error(`run ${runId} has not been released for payment yet`);
 
   const launch = await getLaunch(db, run.launchId);
   if (launch.status === "halted") throw new PayoutHalted(`launch ${run.launchId} is halted: ${launch.halted_reason}`);
@@ -81,8 +82,8 @@ export async function runPayout(db: Db, runId: number, executor: PayoutExecutor)
     await haltRun(db, run, `payout run ${runId}: reconciliation is not passing`);
   }
 
-  // Gate 3: multisig approval.
-  if (!(await executor.isApproved(run))) throw new Error(`run ${runId}: multisig proposal is not approved yet`);
+  // Gate 3: sign-off, where the executor has one.
+  if (!(await executor.isApproved(run))) throw new Error(`run ${runId}: payout is not approved yet`);
 
   if (run.status === "proposed") {
     await db.query(`UPDATE payout_runs SET status='executing', updated_at=now() WHERE id=$1`, [runId]);

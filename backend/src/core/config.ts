@@ -9,19 +9,16 @@ const Env = z.object({
   WS_URL: z.string().optional(),
   DATABASE_URL: z.string().default("pglite://.pglite"),
 
-  // Keys. None of these can move presale funds: custody is the Squads vault.
-  DEPLOYER_KEYPAIR: z.string().optional(), // creates the placeholder mint and the pool, then holds nothing
-  FREEZER_KEYPAIR: z.string().optional(), // freeze authority of the placeholder; can only freeze/thaw
-  BOT_KEYPAIR: z.string().optional(), // Squads member with Initiate + Execute only (no Vote)
-  // The freeze authority's address. The site needs only this, never the key, to let creators open throws.
-  FREEZER_PUBKEY: z.string().optional(),
+  // Wallets. Each key is a base58 private key, a JSON array, or a path to a file holding either.
+  // The treasury is a hot wallet: it owns every throw's liquidity, buys the pump.fun curve and pays
+  // every refund and airdrop. Whoever holds this key holds the funds. Only the operator commands need it.
+  TREASURY_KEYPAIR: z.string().optional(),
+  // The treasury's address. The site needs only this, never the key, to let creators open throws.
+  TREASURY_PUBKEY: z.string().optional(),
+  FREEZER_KEYPAIR: z.string().optional(), // freeze authority of the placeholder; can only freeze/thaw. The watcher needs it.
+  FREEZER_PUBKEY: z.string().optional(), // its address, for the site
+  DEPLOYER_KEYPAIR: z.string().optional(), // pays for throws opened with the operator command; defaults to the treasury
 
-  MULTISIG: z.string().optional(),
-  VAULT_INDEX: z.coerce.number().int().default(0),
-
-  USE_JITO: bool.default(true),
-  JITO_BLOCK_ENGINE_URL: z.string().default("https://mainnet.block-engine.jito.wtf"),
-  JITO_TIP_LAMPORTS: z.coerce.number().int().default(200_000),
   PRIORITY_FEE_MICROLAMPORTS: z.coerce.number().int().default(50_000),
 
   POOL_FEE_BPS: z.coerce.number().int().min(1).max(1000).default(50),

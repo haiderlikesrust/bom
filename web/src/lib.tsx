@@ -7,7 +7,7 @@ export interface Launch {
   deadline: string; createdAt: string; targetLamports: string; selloutLamports: string; poolFeeBps: number;
   reserveLamports: string; description: string; website: string | null; xUrl: string | null; image: string | null; creator: string | null;
   raisedLamports: string; paidLamports: string; buyers: number; swaps: number; frozenAccounts: number;
-  addresses: { placeholderMint: string | null; pool: string | null; multisig: string | null; vault: string | null; freezer: string | null; realMint: string | null };
+  addresses: { placeholderMint: string | null; pool: string | null; treasury: string | null; freezer: string | null; realMint: string | null };
   realCoin: { mint: string; name: string | null; symbol: string | null; tokensBought: string | null } | null;
   withdrawnLamports: string | null; withdrawSignature: string | null; launchSignature: string | null; launchCostLamports: string | null;
   openFlags: { kind: string; count: number }[];
@@ -130,8 +130,8 @@ export type Tone = "good" | "warn" | "bad" | "info" | "plain";
 
 export const STATUS: Record<string, { label: string; tone: Tone; icon: IconName; blurb: string }> = {
   live: { label: "Throw open", tone: "info", icon: "pulse", blurb: "Buying is open. Tokens are locked until the outcome is known." },
-  target_reached: { label: "Target reached", tone: "good", icon: "check", blurb: "The throw is full. The multisig is preparing the pump.fun launch." },
-  withdrawn: { label: "Launching", tone: "good", icon: "check", blurb: "Funds are in the multisig vault and reconciled. The pump.fun launch is next." },
+  target_reached: { label: "Target reached", tone: "good", icon: "check", blurb: "The throw is full. The pump.fun launch is being prepared." },
+  withdrawn: { label: "Launching", tone: "good", icon: "check", blurb: "Funds are in the treasury wallet and reconciled. The pump.fun launch is next." },
   launched: { label: "Bonded", tone: "good", icon: "check", blurb: "The real coin is live and the whole curve was bought. The airdrop is being prepared." },
   airdropping: { label: "Airdrop in progress", tone: "good", icon: "send", blurb: "The real coin is being sent to buyers." },
   complete: { label: "Bonded and airdropped", tone: "good", icon: "check", blurb: "The real coin launched and every buyer received their share." },

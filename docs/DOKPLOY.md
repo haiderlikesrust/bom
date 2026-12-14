@@ -9,8 +9,10 @@ app and the status API from the same origin. Dokploy runs it as a Docker Swarm *
 | **Database** `boomerang-db` | PostgreSQL 17. Not needed while `DEMO_DATA=true`. | The ledger: throws, swaps, flags, reconciliations, payouts |
 | **Application** `boomerang-watcher` (later, one for all throws) | The same image with `ROLE=watcher`. No domain. | The freeze-authority key, which can only lock and unlock placeholder accounts |
 
-The operator CLI (`pnpm op ...`) is not deployed. It runs on a machine you control, against the same `DATABASE_URL`.
-No key that can move funds ever goes on the server: funds move only through the Squads multisig.
+The operator CLI (`pnpm op ...`) is not deployed. It runs on a machine you control, against the same `DATABASE_URL`,
+and it is the only thing that needs the treasury wallet's private key (`TREASURY_KEYPAIR`). That wallet is a hot
+wallet with a single key and it holds every throw's funds, so keep the key off the public site's application: the site
+and the watcher work with its address alone.
 
 ## What happens on an update
 
@@ -71,17 +73,21 @@ while true; do curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://u
    Copy its **Internal Connection URL** into the application's `DATABASE_URL`. Add a backup destination and schedule in
    its **Backups** tab and test one restore: this database is the ledger refunds are paid from.
 2. Set `RPC_URL` to a paid mainnet RPC, `DEMO_DATA=false`, and the platform token variables if you have them. Redeploy.
-3. On your own machine, point `backend/.env` at the same database (use the database's external connection, ideally
-   over a tunnel) and follow the README: `multisig:create`, then the small-value rehearsal.
+3. Create two new wallets used for nothing else, a **treasury** and a **freezer**. The treasury is a hot wallet: it
+   owns every throw's liquidity and pays every refund and airdrop, so whoever holds its key holds the funds. On the
+   machine you will run the operator commands from, point `backend/.env` at the same database (use the database's
+   external connection, ideally over a tunnel), set `TREASURY_KEYPAIR` and `FREEZER_KEYPAIR`, and run
+   `pnpm op wallets` to print both addresses. Then follow the README's small-value rehearsal.
 4. **Watcher**: create a second Application `boomerang-watcher` from the same repository and Dockerfile, with no
    domain, and the environment `ROLE=watcher`, `CLUSTER`, `DATABASE_URL`, `RPC_URL` and `FREEZER_KEYPAIR` (the
-   keypair's JSON array). It follows every throw by itself, starting within seconds of one being listed, so it must
+   freezer wallet's private key: the base58 string a wallet app exports, or a JSON array). It follows every throw by itself, starting within seconds of one being listed, so it must
    be running **before** the launch page is switched on: without it nothing is recorded and no account is locked.
    Give it the same Update Config; two watchers overlapping for a few seconds is safe, because ledger writes are
    idempotent and an account can only be frozen once.
-5. **Launch page**: set `MULTISIG` and `FREEZER_PUBKEY` (addresses, not keys) on the site application and redeploy.
-   Creators can then open throws at `/launch`. Each throw runs for `THROW_DURATION_MINUTES` (60), and the multisig
-   signers have to be around afterwards to approve the withdrawal and the launch or refunds.
+5. **Launch page**: set `TREASURY_PUBKEY` and `FREEZER_PUBKEY` (addresses, not keys) on the site application and
+   redeploy. Creators can then open throws at `/launch`. Each throw runs for `THROW_DURATION_MINUTES` (60); afterwards
+   someone runs `pnpm op settle` and then the launch or the refunds (README, "Running a launch"). Do not put
+   `TREASURY_KEYPAIR` on the site application: the public server never needs it.
 
 ## Rules that keep updates seamless
 

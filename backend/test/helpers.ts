@@ -32,8 +32,8 @@ export async function ingest(db: Db, launchId: string, s: SwapRecord | null): Pr
 }
 
 /**
- * Stand-in for the Squads batch executor. It holds the "vault", pays wallets,
- * and can be configured to behave like Squads (each chunk executes at most
+ * Stand-in for the chain behind a payout. It holds the "vault", pays wallets,
+ * and can be configured to behave like the real executor (each chunk executes at most
  * once) or like a naive sender with no such protection, so tests can prove the
  * engine itself prevents double payment.
  */

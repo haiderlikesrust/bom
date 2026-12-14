@@ -146,7 +146,7 @@ async function runPayoutUntilCrash(db: Db, runId: number, chain: FakeChain, poin
 }
 
 describe("payout gates", () => {
-  it("refuses to pay before the multisig approves", async () => {
+  it("refuses to pay a run that has not been approved", async () => {
     const { db, chain, runId } = await failedLaunch(4);
     chain.approved = false;
     await expect(runPayout(db, runId, chain)).rejects.toThrow(/not approved/);

@@ -1,8 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { Connection, Keypair, PublicKey } from "@solana/web3.js";
-import { loadKeypair } from "../chain/keys";
-import { vaultPda } from "../chain/squads";
+import { Connection, Keypair } from "@solana/web3.js";
+import { addressOf, loadKeypair } from "../chain/keys";
 import { config, type Config } from "../core/config";
 import { migrate, openDb, type Db } from "../db/db";
 
@@ -19,15 +18,17 @@ export async function openCtx(): Promise<Ctx> {
   return { cfg, db, conn: new Connection(cfg.RPC_URL, { commitment: "confirmed", wsEndpoint: cfg.WS_URL }) };
 }
 
-export function multisigOf(cfg: Config): { multisigPda: PublicKey; vault: PublicKey } {
-  if (!cfg.MULTISIG) throw new Error("MULTISIG is not configured");
-  const multisigPda = new PublicKey(cfg.MULTISIG);
-  return { multisigPda, vault: vaultPda(multisigPda, cfg.VAULT_INDEX) };
+/** The hot wallet that owns every throw's liquidity and pays everything out. */
+export function treasury(cfg: Config): Keypair {
+  const kp = loadKeypair(cfg.TREASURY_KEYPAIR, "TREASURY_KEYPAIR");
+  // Refuses to run when the site was told a different treasury address than this key's.
+  addressOf(cfg.TREASURY_PUBKEY, cfg.TREASURY_KEYPAIR, "TREASURY");
+  return kp;
 }
 
-export const bot = (cfg: Config) => loadKeypair(cfg.BOT_KEYPAIR, "BOT_KEYPAIR");
-export const deployer = (cfg: Config) => loadKeypair(cfg.DEPLOYER_KEYPAIR, "DEPLOYER_KEYPAIR");
 export const freezer = (cfg: Config) => loadKeypair(cfg.FREEZER_KEYPAIR, "FREEZER_KEYPAIR");
+/** Pays for throws opened with the operator command. The treasury does, unless a separate wallet is set. */
+export const deployer = (cfg: Config) => (cfg.DEPLOYER_KEYPAIR?.trim() ? loadKeypair(cfg.DEPLOYER_KEYPAIR, "DEPLOYER_KEYPAIR") : treasury(cfg));
 
 /** Loads a keypair from .keys/, creating it on first use, so a re-run reuses the same addresses. */
 export function stableKeypair(name: string): Keypair {

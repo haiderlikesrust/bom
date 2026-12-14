@@ -1,7 +1,7 @@
 /**
  * Local demo: an in-memory database filled by the simulated pool, served by
  * the real API. It exists so the status page can be seen without a wallet, a
- * funded multisig or a live launch. Every launch here is marked
+ * funded treasury or a live launch. Every launch here is marked
  * cluster='simulated'; the UI labels it as such and disables explorer links
  * and buying. Nothing in this file touches a chain.
  */
@@ -59,10 +59,10 @@ async function seed(db: Db, a: { id: string; name: string; symbol: string; about
   const created = new Date(a.deadline.getTime() - 60 * MIN);
   await db.query(
     `INSERT INTO launches (id, name, symbol, cluster, status, placeholder_mint, pool, pool_token_vault, position, position_nft,
-       multisig, vault, freezer, deadline, target_lamports, sellout_lamports, pool_fee_bps, reserve_lamports, created_at)
-     VALUES ($1,$2,$3,'simulated','live',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,50,$15,$16)`,
+       treasury, freezer, deadline, target_lamports, sellout_lamports, pool_fee_bps, reserve_lamports, created_at)
+     VALUES ($1,$2,$3,'simulated','live',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,50,$14,$15)`,
     [a.id, a.name, a.symbol, addr(a.id + "mint"), addr(a.id + "pool"), addr(a.id + "pv"), addr(a.id + "pos"), addr(a.id + "nft"),
-      addr(a.id + "ms"), addr(a.id + "vault"), addr(a.id + "fz"), a.deadline.toISOString(), budget.targetLamports.toString(),
+      addr("demo-treasury"), addr("demo-freezer"), a.deadline.toISOString(), budget.targetLamports.toString(),
       shape.selloutLamports.toString(), a.reserve.toString(), created.toISOString()]);
   await db.query(`UPDATE launches SET description=$2 WHERE id=$1`, [a.id, a.about]);
   return new SimPool(shape, 50n);

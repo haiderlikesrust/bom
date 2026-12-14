@@ -54,18 +54,18 @@ export function presaleTargetLamports(quote: PumpQuote, fixedCostsLamports: bigi
 
 /**
  * create_v2 followed by one buy of the entire curve, both in one transaction
- * so nobody can trade between them. The vault is creator and buyer (creator
- * fees accrue to the multisig; the creation-block surcharge on other buyers
- * does not apply). `amount` is exactly the curve's supply: if anyone has
+ * so nobody can trade between them. The treasury is creator and buyer (creator
+ * fees accrue to it; the creation-block surcharge on other buyers does not
+ * apply). `amount` is exactly the curve's supply: if anyone has
  * somehow bought first, the buy fails instead of overpaying.
  */
 export async function launchInstructions(a: {
-  quote: PumpQuote; mint: PublicKey; vault: PublicKey; name: string; symbol: string; uri: string; maxCostLamports: bigint;
+  quote: PumpQuote; mint: PublicKey; owner: PublicKey; name: string; symbol: string; uri: string; maxCostLamports: bigint;
 }): Promise<TransactionInstruction[]> {
   if (a.maxCostLamports < a.quote.totalCostLamports) throw new Error("max cost is below the quoted cost of the curve");
   return PUMP_SDK.createV2AndBuyInstructions({
     global: a.quote.global, mint: a.mint, name: a.name, symbol: a.symbol, uri: a.uri,
-    creator: a.vault, user: a.vault, amount: a.quote.global.initialRealTokenReserves,
+    creator: a.owner, user: a.owner, amount: a.quote.global.initialRealTokenReserves,
     solAmount: new BN(a.maxCostLamports.toString()), mayhemMode: false,
   });
 }

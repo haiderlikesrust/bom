@@ -100,7 +100,7 @@ export function creatorBondLamports(selloutLamports: bigint, poolFeeBps: number)
 
 export interface ExpectedThrow {
   mint: string;
-  vault: string;
+  treasury: string;
   freezer: string;
   supply: bigint;
   decimals: number;
@@ -139,7 +139,7 @@ export function throwProblems(e: ExpectedThrow, o: ObservedThrow): string[] {
     if (o.mint.mintAuthority !== null) out.push("the placeholder can still be minted");
     if (o.mint.freezeAuthority !== e.freezer) out.push("the placeholder's freeze authority is not the platform's");
   }
-  if (o.metadataUpdateAuthority !== e.vault) out.push("the placeholder's metadata is not controlled by the multisig vault");
+  if (o.metadataUpdateAuthority !== e.treasury) out.push("the placeholder's metadata is not controlled by the platform's treasury");
   if (!o.pool) out.push("the pool does not exist");
   else {
     if (o.pool.tokenAMint !== e.mint || o.pool.tokenBMint !== e.wsolMint) out.push("the pool does not pair the placeholder with SOL");
@@ -152,8 +152,8 @@ export function throwProblems(e: ExpectedThrow, o: ObservedThrow): string[] {
   if (!o.position) out.push("the liquidity position does not exist");
   else {
     if (o.position.pool !== e.pool) out.push("the liquidity position belongs to another pool");
-    if (o.pool && o.position.liquidity !== o.pool.liquidity) out.push("the pool has liquidity the multisig does not own");
+    if (o.pool && o.position.liquidity !== o.pool.liquidity) out.push("the pool has liquidity the treasury does not own");
   }
-  if (o.positionNftOwner !== e.vault) out.push("the liquidity position is not owned by the multisig vault");
+  if (o.positionNftOwner !== e.treasury) out.push("the liquidity position is not owned by the platform's treasury");
   return out;
 }

@@ -15,9 +15,7 @@ const FLAG_LABEL: Record<string, string> = {
 const TX_LABEL: Record<string, string> = {
   placeholder_mint: "Placeholder token created",
   pool_create: "Throw pool created",
-  withdraw_propose: "Withdrawal proposed to multisig",
-  withdraw: "Liquidity withdrawn to multisig vault",
-  launch_propose: "pump.fun launch proposed to multisig",
+  withdraw: "Liquidity withdrawn to the treasury",
   pump_launch: "pump.fun coin created, whole curve bought",
   pump_migrate: "Migrated to PumpSwap",
   payout_refund: "Refund batch paid",
@@ -42,14 +40,14 @@ function steps(l: Launch): Step[] {
       l.abortedReason
         ? { t: "Launch aborted, switched to refunds", d: l.abortedReason, state: st(1), icon: "alert" }
         : { t: "Deadline passed below target", d: `${sol(l.raisedLamports)} of ${sol(l.targetLamports)} SOL raised`, state: st(1), icon: "clock" },
-      { t: "Liquidity withdrawn to the multisig and reconciled", d: l.withdrawnLamports ? `${sol(l.withdrawnLamports, 4)} SOL withdrawn, checked against the ledger` : "Needs multisig approval", state: l.withdrawnLamports ? "done" : at >= 1 ? "now" : "todo", icon: "shield" },
+      { t: "Liquidity withdrawn to the treasury and reconciled", d: l.withdrawnLamports ? `${sol(l.withdrawnLamports, 4)} SOL withdrawn, checked against the ledger` : "Started by the platform after the throw ends", state: l.withdrawnLamports ? "done" : at >= 1 ? "now" : "todo", icon: "shield" },
       { t: "Every buyer refunded", d: progress || "Each wallet gets back exactly the SOL it paid", state: st(3, true) === "done" ? "done" : s === "refunding" ? "now" : "todo", icon: "undo" },
     ];
   }
   return [
     { t: "Throw open", d: s === "live" ? "Buying is open; tokens lock on receipt" : `${l.buyers} wallets bought in`, state: st(0), icon: "pulse" },
     { t: "Target reached", d: s === "live" ? `Needs ${sol(l.targetLamports)} SOL before the deadline, otherwise everyone is refunded` : `${sol(l.raisedLamports)} SOL raised`, state: st(1), icon: "check" },
-    { t: "Liquidity withdrawn to the multisig and reconciled", d: l.withdrawnLamports ? `${sol(l.withdrawnLamports, 4)} SOL withdrawn, checked against the ledger` : "SOL withdrawn must match the ledger or everything halts", state: st(2), icon: "shield" },
+    { t: "Liquidity withdrawn to the treasury and reconciled", d: l.withdrawnLamports ? `${sol(l.withdrawnLamports, 4)} SOL withdrawn, checked against the ledger` : "SOL withdrawn must match the ledger or everything halts", state: st(2), icon: "shield" },
     { t: "Real coin launched on pump.fun", d: l.realCoin?.tokensBought ? `${tokens(l.realCoin.tokensBought)} ${l.realCoin.symbol ?? ""} bought: the whole curve` : "Created and the whole curve bought in one transaction", state: st(3), icon: "send" },
     { t: "Airdropped to buyers", d: progress || "Split in proportion to placeholder tokens held", state: st(5, true) === "done" ? "done" : s === "airdropping" || s === "launched" ? "now" : "todo", icon: "check" },
   ];
@@ -188,7 +186,7 @@ export function LaunchPage({ id }: { id: string }) {
       )}
       {l.status === "halted" && (
         <div className="banner bad"><Icon name="alert" />
-          <div><b>Halted by a safety check.</b> {l.haltedReason ?? "A reconciliation check failed."} Funds stay where they are until the multisig resolves it.</div>
+          <div><b>Halted by a safety check.</b> {l.haltedReason ?? "A reconciliation check failed."} Funds stay where they are until the platform resolves it.</div>
         </div>
       )}
 
@@ -227,8 +225,7 @@ export function LaunchPage({ id }: { id: string }) {
             <div className="card-head"><h3>Addresses</h3><Link to="/docs#verify" className="muted">How to verify</Link></div>
             <div className="kv">
               <div><span className="k">Throw pool (Meteora)</span><span className="v"><Addr value={A.pool} linked={linked} /></span></div>
-              <div><span className="k">Multisig vault (holds funds)</span><span className="v"><Addr value={A.vault} linked={linked} /></span></div>
-              <div><span className="k">Multisig (Squads)</span><span className="v"><Addr value={A.multisig} linked={linked} /></span></div>
+              <div><span className="k">Treasury wallet (holds funds)</span><span className="v"><Addr value={A.treasury} linked={linked} /></span></div>
               <div><span className="k">Placeholder token</span><span className="v"><Addr value={A.placeholderMint} linked={linked} /></span></div>
               <div><span className="k">Lock authority</span><span className="v"><Addr value={A.freezer} linked={linked} /></span></div>
               {l.creator && <div><span className="k">Opened by</span><span className="v"><Addr value={l.creator} linked={linked} /></span></div>}

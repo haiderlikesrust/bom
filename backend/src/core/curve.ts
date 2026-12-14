@@ -64,7 +64,7 @@ export interface LaunchBudgetInput {
   curve: PumpCurveParams;
   /** protocol + creator fee on bonding-curve buys, in bps (125 = 1.25%) */
   pumpFeeBps: bigint;
-  /** rent, Jito tips, account creation: paid from the vault at launch */
+  /** rent, fees, account creation: paid from the treasury at launch */
   fixedCostsLamports: bigint;
   /** safety margin on top, in bps of the curve cost */
   marginBps: bigint;

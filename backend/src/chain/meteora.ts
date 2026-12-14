@@ -21,10 +21,10 @@ const onlyProgram = (ixs: TransactionInstruction[], program: PublicKey) => ixs.f
  * Presale pool: placeholder (token A) against wSOL (token B), single-sided at
  * the bottom of a range that reproduces pump.fun's curve. The deployer pays
  * in the tokens; the position NFT, and so the only right to withdraw, is
- * minted to the multisig vault.
+ * minted to the treasury wallet.
  */
 export async function createPresalePool(conn: Connection, a: {
-  deployer: PublicKey; vault: PublicKey; placeholderMint: PublicKey; shape: PoolShape; feeBps: number; positionNft: Keypair;
+  deployer: PublicKey; owner: PublicKey; placeholderMint: PublicKey; shape: PoolShape; feeBps: number; positionNft: Keypair;
 }): Promise<{ instructions: TransactionInstruction[]; pool: PublicKey; position: PublicKey; liquidity: bigint }> {
   const amm = new CpAmm(conn);
   const sqrtMin = bn(a.shape.sqrtMinPrice);
@@ -39,7 +39,7 @@ export async function createPresalePool(conn: Connection, a: {
     feeTimeSchedulerParam: { startingFeeBps: a.feeBps, endingFeeBps: a.feeBps, numberOfPeriod: 0, totalDuration: 0 },
   });
   const { tx, pool, position } = await amm.createCustomPool({
-    payer: a.deployer, creator: a.vault, positionNft: a.positionNft.publicKey,
+    payer: a.deployer, creator: a.owner, positionNft: a.positionNft.publicKey,
     tokenAMint: a.placeholderMint, tokenBMint: NATIVE_MINT,
     tokenAAmount: bn(a.shape.placeholderAmount), tokenBAmount: new BN(0),
     sqrtMinPrice: sqrtMin, sqrtMaxPrice: sqrtMax, initSqrtPrice: sqrtMin, liquidityDelta,
@@ -66,7 +66,7 @@ export async function fetchPool(conn: Connection, pool: PublicKey): Promise<Pool
   return { pool, state, principalLamports: toBig(principal), soldOut: state.sqrtPrice.gte(state.sqrtMaxPrice) };
 }
 
-/** What the multisig position would return right now: its SOL liquidity plus unclaimed SOL fees. */
+/** What the treasury's position would return right now: its SOL liquidity plus unclaimed SOL fees. */
 export async function positionWithdrawable(conn: Connection, pool: PublicKey, position: PublicKey): Promise<{
   liquidityLamports: bigint; feeLamports: bigint; totalLamports: bigint; poolState: PoolState; positionState: PositionState;
 }> {
@@ -81,38 +81,37 @@ export async function positionWithdrawable(conn: Connection, pool: PublicKey, po
 }
 
 /**
- * Instructions for the multisig vault to claim its fees, remove all liquidity
- * and unwrap the SOL, in that order. Built to run inside a Squads vault
- * transaction: the vault is owner and payer of everything.
+ * Instructions for the treasury wallet to claim its fees, remove all liquidity
+ * and unwrap the SOL, in that order. The treasury is owner and payer of everything.
  */
 export async function withdrawInstructions(conn: Connection, a: {
-  vault: PublicKey; pool: PublicKey; positionNft: PublicKey; minLamports: bigint;
+  owner: PublicKey; pool: PublicKey; positionNft: PublicKey; minLamports: bigint;
 }): Promise<TransactionInstruction[]> {
   const amm = new CpAmm(conn);
   const poolState = await amm.fetchPoolState(a.pool);
   const position = derivePositionAddress(a.positionNft);
   const positionNftAccount = derivePositionNftAccount(a.positionNft);
   const common = {
-    owner: a.vault, pool: a.pool, position, positionNftAccount,
+    owner: a.owner, pool: a.pool, position, positionNftAccount,
     tokenAMint: poolState.tokenAMint, tokenBMint: poolState.tokenBMint,
     tokenAVault: poolState.tokenAVault, tokenBVault: poolState.tokenBVault,
     tokenAProgram: TOKEN_PROGRAM_ID, tokenBProgram: TOKEN_PROGRAM_ID,
   };
-  const claim = await amm.claimPositionFee2({ ...common, receiver: a.vault, feePayer: a.vault });
+  const claim = await amm.claimPositionFee2({ ...common, receiver: a.owner, feePayer: a.owner });
   const remove = await amm.removeAllLiquidity({
     ...common, tokenAAmountThreshold: new BN(0), tokenBAmountThreshold: bn(a.minLamports), vestings: [],
     currentPoint: await getCurrentPoint(conn, poolState.activationType),
   });
-  const wsolAta = getAssociatedTokenAddressSync(NATIVE_MINT, a.vault, true);
-  const tokenAta = getAssociatedTokenAddressSync(poolState.tokenAMint, a.vault, true);
+  const wsolAta = getAssociatedTokenAddressSync(NATIVE_MINT, a.owner, true);
+  const tokenAta = getAssociatedTokenAddressSync(poolState.tokenAMint, a.owner, true);
   // The SDK adds its own ATA setup and unwrap around each call; here they share one
   // transaction, so keep only the program instructions and wrap them once.
   return [
-    createAssociatedTokenAccountIdempotentInstruction(a.vault, wsolAta, a.vault, NATIVE_MINT),
-    createAssociatedTokenAccountIdempotentInstruction(a.vault, tokenAta, a.vault, poolState.tokenAMint),
+    createAssociatedTokenAccountIdempotentInstruction(a.owner, wsolAta, a.owner, NATIVE_MINT),
+    createAssociatedTokenAccountIdempotentInstruction(a.owner, tokenAta, a.owner, poolState.tokenAMint),
     ...onlyProgram(claim.instructions, CP_AMM_PROGRAM_ID),
     ...onlyProgram(remove.instructions, CP_AMM_PROGRAM_ID),
-    createCloseAccountInstruction(wsolAta, a.vault, a.vault),
+    createCloseAccountInstruction(wsolAta, a.owner, a.owner),
   ];
 }
 

@@ -21,7 +21,7 @@ export function defaultTolerance(swapCount: number): bigint {
 }
 
 /**
- * The gate in front of every payout. `actualLamports` is the SOL the multisig
+ * The gate in front of every payout. `actualLamports` is the SOL the treasury
  * received when it removed liquidity and claimed fees (kind 'withdrawal'), or
  * what the position would return right now (kind 'pre_withdrawal').
  *

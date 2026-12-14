@@ -103,7 +103,7 @@ export class SimPool {
     this.frozen.add(wallet);
   }
 
-  /** Multisig removes all liquidity and claims LP fees. `dust` models pool rounding. */
+  /** The treasury removes all liquidity and claims LP fees. `dust` models pool rounding. */
   withdrawAll(dust = 0n): bigint {
     if (this.liquidityRemoved) throw new Error("already withdrawn");
     this.liquidityRemoved = true;
