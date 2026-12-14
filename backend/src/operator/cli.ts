@@ -1,21 +1,20 @@
 import { createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { Keypair, PublicKey, type Signer } from "@solana/web3.js";
+import { type Keypair, PublicKey, type Signer } from "@solana/web3.js";
 import { Command } from "commander";
-import { HotWalletPayoutExecutor, chunkInstructions, type TokenAsset } from "../chain/hotPayout";
-import { createPresalePool, fetchPool, PLACEHOLDER_DECIMALS, positionWithdrawable, withdrawInstructions } from "../chain/meteora";
-import { fetchPumpQuote, launchInstructions, migrateInstruction, presaleTargetLamports } from "../chain/pump";
+import { chunkInstructions } from "../chain/hotPayout";
+import { createPresalePool, fetchPool, PLACEHOLDER_DECIMALS } from "../chain/meteora";
+import { fetchPumpQuote, presaleTargetLamports } from "../chain/pump";
 import { buildTx, simulate, submit } from "../chain/send";
 import { placeholderMintInstructions, thawIx } from "../chain/token";
 import { explorerTx } from "../core/config";
 import { feeLamports, lamportsToSol, poolShape } from "../core/curve";
 import { big } from "../db/db";
-import { abortLaunch, buildAirdropRun, buildRefundRun, buildSurplusRun, evaluateLaunch, finishIfDone, markProposed } from "../flows/flows";
+import { abortLaunch, buildAirdropRun, buildRefundRun, buildSurplusRun, evaluateLaunch } from "../flows/flows";
 import { getLaunch, launchTotals, logTx, walletLedger } from "../ledger/ledger";
 import { reconcile } from "../ledger/reconcile";
-import { runPayout } from "../payout/engine";
 import { getRun, runItems } from "../payout/manifest";
 import { deployer, freezer, openCtx, print, solToLamports, stableKeypair, treasury, type Ctx } from "./context";
-import { afterLaunch, afterWithdraw, refsOf, sendOnce } from "./treasuryOps";
+import { afterLaunch, afterWithdraw, launchCoin, LaunchUnaffordable, migrateCoin, payRun, refsOf, tokenAssetOf, withdrawThrow } from "./treasuryOps";
 
 const program = new Command().name("op").description("Boomerang launch operator");
 const SIM = "build and simulate against live state without broadcasting";
@@ -193,20 +192,15 @@ program.command("settle").description("after a throw ends: reconcile against the
     if (!["target_reached", "expired"].includes(l.status)) {
       throw new Error(`launch is '${l.status}'; withdrawal needs target_reached or expired`);
     }
-    const t = treasuryFor(c, l);
-    const signature = await sendOnce(c, o.launch, "withdrawTx", async () => {
-      const w = await positionWithdrawable(c.conn, new PublicKey(l.pool), new PublicKey(l.position));
-      const rec = await reconcile(c.db, o.launch, "pre_withdrawal", w.totalLamports);
-      if (!rec.ok) throw new Error(`HALTED: ${rec.reason}`);
-      console.log(`pool holds ${lamportsToSol(w.totalLamports, 9)} SOL for the treasury; ledger agrees (diff ${rec.diffLamports} lamports)`);
-      return {
-        cuLimit: 400_000,
-        instructions: await withdrawInstructions(c.conn, {
-          owner: t.publicKey, pool: new PublicKey(l.pool), positionNft: new PublicKey(l.position_nft),
-          minLamports: (w.liquidityLamports * 999n) / 1000n,
-        }),
-      };
-    }, !!o.simulate);
+    treasuryFor(c, l);
+    const signature = await withdrawThrow(c, o.launch, {
+      simulateOnly: !!o.simulate,
+      precheck: async (w) => {
+        const rec = await reconcile(c.db, o.launch, "pre_withdrawal", w.totalLamports);
+        if (!rec.ok) throw new Error(`HALTED: ${rec.reason}`);
+        console.log(`pool holds ${lamportsToSol(w.totalLamports, 9)} SOL for the treasury; ledger agrees (diff ${rec.diffLamports} lamports)`);
+      },
+    });
     if (!signature) {
       console.log("simulation ok; nothing was broadcast");
       await c.db.close();
@@ -230,37 +224,16 @@ program.command("launch").description("success path: create the real coin on pum
     const c = await openCtx();
     const l = await getLaunch(c.db, o.launch);
     if (l.status === "halted") throw new Error(`launch is halted: ${l.halted_reason}`);
-    const name = o.coinName ?? l.name;
-    const symbol = o.coinSymbol ?? l.symbol;
-    const uri = o.coinUri ?? `${c.cfg.PUBLIC_BASE_URL}/api/launches/${o.launch}/coin.json`;
+    treasuryFor(c, l);
     if (!l.launch_signature) {
       if (l.status !== "withdrawn") throw new Error(`launch is '${l.status}'; run settle first (it must be 'withdrawn')`);
-      const t = treasuryFor(c, l);
-      const signature = await sendOnce(c, o.launch, "launchTx", async () => {
-        const quote = await fetchPumpQuote(c.conn);
-        // The treasury holds other throws' SOL too. This throw may only spend what it raised plus its own reserve.
-        const budget = big(l.withdrawn_lamports) + big(l.reserve_lamports);
-        const rent = 30_000_000n;
-        if (quote.totalCostLamports + rent > budget) {
-          throw new Error(
-            `pump.fun's price for the curve is ${lamportsToSol(quote.totalCostLamports, 4)} SOL, more than the ${lamportsToSol(budget, 4)} SOL this throw has; ` +
-            `refund it instead: op launch:abort --launch ${o.launch} --reason "..."`);
-        }
-        const have = BigInt(await c.conn.getBalance(t.publicKey, "confirmed"));
-        if (have < quote.totalCostLamports + rent) throw new Error(`the treasury holds ${lamportsToSol(have)} SOL: not enough for the curve plus rent`);
-        const withSlack = quote.totalCostLamports + feeLamports(quote.totalCostLamports, 100n);
-        const maxCost = withSlack < budget - rent ? withSlack : budget - rent;
-        // A new address for every attempt: an attempt that did not land never created its coin.
-        const mint = Keypair.generate();
-        return {
-          cuLimit: 600_000, signers: [mint],
-          instructions: await launchInstructions({ quote, mint: mint.publicKey, owner: t.publicKey, name, symbol, uri, maxCostLamports: maxCost }),
-          beforeSend: async () => {
-            await c.db.query(`UPDATE launches SET real_mint=$2, real_name=$3, real_symbol=$4, updated_at=now() WHERE id=$1`,
-              [o.launch, mint.publicKey.toBase58(), name, symbol]);
-          },
-        };
-      }, !!o.simulate);
+      let signature: string | null;
+      try {
+        signature = await launchCoin(c, o.launch, { name: o.coinName, symbol: o.coinSymbol, uri: o.coinUri, simulateOnly: !!o.simulate });
+      } catch (e) {
+        if (e instanceof LaunchUnaffordable) throw new Error(`${e.message}; refund it instead: op launch:abort --launch ${o.launch} --reason "..."`);
+        throw e;
+      }
       if (!signature) {
         console.log("simulation ok; nothing was broadcast");
         await c.db.close();
@@ -269,13 +242,8 @@ program.command("launch").description("success path: create the real coin on pum
       await afterLaunch(c, o.launch, signature);
     }
     try {
-      const quote = await fetchPumpQuote(c.conn);
-      const fresh = await getLaunch(c.db, o.launch);
-      const t = treasuryFor(c, fresh);
-      const ix = await migrateInstruction({ global: quote.global, mint: new PublicKey(fresh.real_mint), payer: t.publicKey });
-      const r = await submit(c.conn, t, [ix], [], { cuLimit: 600_000, priorityMicroLamports: c.cfg.PRIORITY_FEE_MICROLAMPORTS, simulateOnly: !!o.simulate });
-      if (!o.simulate) await logTx(c.db, o.launch, "pump_migrate", "confirmed", r.signature, {});
-      console.log(o.simulate ? "migration simulated ok" : `migrated to PumpSwap ${explorerTx(r.signature!)}`);
+      const sig = await migrateCoin(c, o.launch, !!o.simulate);
+      console.log(o.simulate ? "migration simulated ok" : `migrated to PumpSwap ${explorerTx(sig!)}`);
     } catch (e) {
       console.log(`migration not sent (anyone can trigger it later): ${(e as Error).message.split("\n")[0]}`);
     }
@@ -314,24 +282,14 @@ program.command("payout:build").description("build a payout manifest from the le
     await c.db.close();
   });
 
-async function tokenAssetOf(c: Ctx, asset: string): Promise<TokenAsset | undefined> {
-  if (asset === "SOL") return undefined;
-  const mint = new PublicKey(asset);
-  const info = await c.conn.getParsedAccountInfo(mint, "confirmed");
-  if (!info.value) throw new Error(`mint ${asset} not found`);
-  const parsed = (info.value.data as { parsed?: { info?: { decimals?: number } } }).parsed;
-  if (parsed?.info?.decimals === undefined) throw new Error(`could not read decimals of mint ${asset}`);
-  return { mint, program: info.value.owner, decimals: parsed.info.decimals };
-}
-
 program.command("payout:run").description("pay a manifest from the treasury; safe to re-run or resume after a crash")
   .requiredOption("--run <id>").option("--simulate", "build and simulate the first unpaid chunk without broadcasting")
   .action(async (o) => {
     const c = await openCtx();
     const run = await getRun(c.db, Number(o.run));
     const t = treasuryFor(c, await getLaunch(c.db, run.launchId));
-    const token = await tokenAssetOf(c, run.asset);
     if (o.simulate) {
+      const token = await tokenAssetOf(c, run.asset);
       const next = await c.db.query<{ chunk_index: number }>(
         `SELECT chunk_index FROM payout_chunks WHERE run_id=$1 AND status <> 'confirmed' ORDER BY chunk_index LIMIT 1`, [run.id]);
       if (!next.rows.length) console.log("every chunk is already paid");
@@ -344,12 +302,7 @@ program.command("payout:run").description("pay a manifest from the treasury; saf
       await c.db.close();
       return;
     }
-    // With a hot wallet there is nobody else to approve: running the payout releases it.
-    await markProposed(c.db, run.id, { treasury: t.publicKey.toBase58() });
-    const p = await runPayout(c.db, run.id, new HotWalletPayoutExecutor(
-      { db: c.db, conn: c.conn, treasury: t, priorityMicroLamports: c.cfg.PRIORITY_FEE_MICROLAMPORTS }, token));
-    await finishIfDone(c.db, await getRun(c.db, run.id));
-    print(p);
+    print(await payRun(c, run.id));
     await c.db.close();
   });
 

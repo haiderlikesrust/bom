@@ -8,6 +8,7 @@
     "test": "vitest run",
     "op": "tsx src/operator/cli.ts",
     "watcher": "tsx src/watcher/main.ts",
+    "settler": "tsx src/settler/main.ts",
     "api": "tsx src/api/main.ts",
     "demo": "tsx src/api/demo.ts"
   },

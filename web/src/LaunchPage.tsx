@@ -40,7 +40,7 @@ function steps(l: Launch): Step[] {
       l.abortedReason
         ? { t: "Launch aborted, switched to refunds", d: l.abortedReason, state: st(1), icon: "alert" }
         : { t: "Deadline passed below target", d: `${sol(l.raisedLamports)} of ${sol(l.targetLamports)} SOL raised`, state: st(1), icon: "clock" },
-      { t: "Liquidity withdrawn to the treasury and reconciled", d: l.withdrawnLamports ? `${sol(l.withdrawnLamports, 4)} SOL withdrawn, checked against the ledger` : "Started by the platform after the throw ends", state: l.withdrawnLamports ? "done" : at >= 1 ? "now" : "todo", icon: "shield" },
+      { t: "Liquidity withdrawn to the treasury and reconciled", d: l.withdrawnLamports ? `${sol(l.withdrawnLamports, 4)} SOL withdrawn, checked against the ledger` : "Starts automatically after the throw ends", state: l.withdrawnLamports ? "done" : at >= 1 ? "now" : "todo", icon: "shield" },
       { t: "Every buyer refunded", d: progress || "Each wallet gets back exactly the SOL it paid", state: st(3, true) === "done" ? "done" : s === "refunding" ? "now" : "todo", icon: "undo" },
     ];
   }

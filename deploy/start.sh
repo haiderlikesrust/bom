@@ -9,6 +9,12 @@ if [ "$ROLE" = "watcher" ]; then
   exec node --import tsx src/watcher/main.ts
 fi
 
+if [ "$ROLE" = "settler" ]; then
+  # Finishes every throw once it ends: withdraws, then launches and airdrops, or refunds. Needs TREASURY_KEYPAIR.
+  cd backend
+  exec node --import tsx src/settler/main.ts
+fi
+
 # Publish this build's hashed files next to earlier builds', then serve the site and the API.
 node deploy/publish-static.mjs
 cd backend

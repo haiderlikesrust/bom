@@ -7,12 +7,14 @@ app and the status API from the same origin. Dokploy runs it as a Docker Swarm *
 |---|---|---|
 | **Application** `boomerang` | This repository, built from the `Dockerfile`. Traefik sends `useboomerang.fun` to it on port 3000. | No keys. It only reads the ledger and builds unsigned buy transactions. |
 | **Database** `boomerang-db` | PostgreSQL 17. Not needed while `DEMO_DATA=true`. | The ledger: throws, swaps, flags, reconciliations, payouts |
-| **Application** `boomerang-watcher` (later, one for all throws) | The same image with `ROLE=watcher`. No domain. | The freeze-authority key, which can only lock and unlock placeholder accounts |
+| **Application** `boomerang-watcher` (one for all throws) | The same image with `ROLE=watcher`. No domain. Records buys, locks buyers' accounts, unlocks them after payout. | The freeze-authority key, which can only lock and unlock placeholder accounts |
+| **Application** `boomerang-settler` (one for all throws) | The same image with `ROLE=settler`. No domain. Finishes every throw by itself: withdraws, then launches and airdrops, or refunds. | The treasury wallet's private key |
 
-The operator CLI (`pnpm op ...`) is not deployed. It runs on a machine you control, against the same `DATABASE_URL`,
-and it is the only thing that needs the treasury wallet's private key (`TREASURY_KEYPAIR`). That wallet is a hot
-wallet with a single key and it holds every throw's funds, so keep the key off the public site's application: the site
-and the watcher work with its address alone.
+Nothing runs on your own computer. The treasury is a hot wallet with a single key and it holds every throw's funds;
+that key lives only in the settler's environment, and the settler sends withdrawals, launches and payouts with no
+person approving them. Keep the key off the public site's application: the site and the watcher work with its address
+alone. Anyone who can open the settler's Environment tab in Dokploy, or get a shell on this server, can take the funds,
+so protect the Dokploy login (strong password, two-factor) and the server's SSH access accordingly.
 
 ## What happens on an update
 
@@ -74,10 +76,10 @@ while true; do curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://u
    its **Backups** tab and test one restore: this database is the ledger refunds are paid from.
 2. Set `RPC_URL` to a paid mainnet RPC, `DEMO_DATA=false`, and the platform token variables if you have them. Redeploy.
 3. Create two new wallets used for nothing else, a **treasury** and a **freezer**. The treasury is a hot wallet: it
-   owns every throw's liquidity and pays every refund and airdrop, so whoever holds its key holds the funds. On the
-   machine you will run the operator commands from, point `backend/.env` at the same database (use the database's
-   external connection, ideally over a tunnel), set `TREASURY_KEYPAIR` and `FREEZER_KEYPAIR`, and run
-   `pnpm op wallets` to print both addresses. Then follow the README's small-value rehearsal.
+   owns every throw's liquidity and pays every refund and airdrop, so whoever holds its key holds the funds. Any
+   wallet app can create them; you need each one's address and its exported private key. Fund the freezer with about
+   0.05 SOL and the treasury with about 1 SOL to start: the treasury pays network fees, and on a bonded throw about
+   0.002 SOL of account rent per buyer before the leftover is worked out.
 4. **Watcher**: create a second Application `boomerang-watcher` from the same repository and Dockerfile, with no
    domain, and the environment `ROLE=watcher`, `CLUSTER`, `DATABASE_URL`, `RPC_URL` and `FREEZER_KEYPAIR` (the
    freezer wallet's private key: the base58 string a wallet app exports, or a JSON array). It follows every throw by itself, starting within seconds of one being listed, so it must
@@ -86,10 +88,18 @@ while true; do curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://u
    set; a variable left blank counts as not set.
    Give it the same Update Config; two watchers overlapping for a few seconds is safe, because ledger writes are
    idempotent and an account can only be frozen once.
-5. **Launch page**: set `TREASURY_PUBKEY` and `FREEZER_PUBKEY` (addresses, not keys) on the site application and
-   redeploy. Creators can then open throws at `/launch`. Each throw runs for `THROW_DURATION_MINUTES` (60); afterwards
-   someone runs `pnpm op settle` and then the launch or the refunds (README, "Running a launch"). Do not put
-   `TREASURY_KEYPAIR` on the site application: the public server never needs it.
+5. **Settler**: create a third Application `boomerang-settler` the same way, with no domain, and the environment
+   `ROLE=settler`, `CLUSTER`, `PUBLIC_BASE_URL`, `DATABASE_URL`, `RPC_URL` and `TREASURY_KEYPAIR` (the treasury
+   wallet's private key). Its first log line shows the treasury's address and balance. It refuses to start in
+   production until `DATABASE_URL` and `TREASURY_KEYPAIR` are set. Leave its Update Config at Dokploy's default
+   (stop the old one, then start the new one) and Replicas at `1`; if two copies ever run, only the one holding the
+   lease acts. While it is stopped nothing is lost: throws wait and it picks them up when it starts.
+6. **Launch page**: set `TREASURY_PUBKEY` and `FREEZER_PUBKEY` (addresses, not keys; the watcher's and the
+   settler's first log lines print them) on the site application and redeploy. Creators can then open throws at
+   `/launch`. Each throw runs for `THROW_DURATION_MINUTES` (60); the settler then finishes it by itself (README,
+   "When a throw ends"). Do not put `TREASURY_KEYPAIR` on the site application: the public server never needs it.
+7. **Keep an eye on it.** A throw marked `halted` on the site needs a person: the settler will not touch it again.
+   The settler's logs say what happened to each throw, and what it is waiting for when it waits.
 
 ## Rules that keep updates seamless
 

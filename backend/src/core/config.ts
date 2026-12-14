@@ -34,6 +34,13 @@ const Env = z.object({
   // The creator posts the refund bond in the pool transaction. false: you fund every throw's reserve yourself.
   CREATOR_BOND: bool.default(true),
 
+  // The settler: finishes every throw by itself once it ends (withdraw, then launch and airdrop, or refund).
+  SETTLE_INTERVAL_MS: z.coerce.number().int().min(1000).default(5_000),
+  // How long the pool and the ledger may disagree before a withdrawal; after that the throw is halted.
+  SETTLE_GRACE_MINUTES: z.coerce.number().min(0).default(10),
+  // How long the pump.fun launch may keep being refused before the throw is refunded instead.
+  LAUNCH_GIVE_UP_MINUTES: z.coerce.number().min(1).default(20),
+
   API_PORT: z.coerce.number().int().default(8787),
   // The platform's own token, shown on the site as its contract address. Optional.
   PLATFORM_TOKEN_MINT: z.string().optional(),

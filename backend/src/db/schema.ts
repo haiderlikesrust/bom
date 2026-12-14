@@ -176,6 +176,13 @@ ALTER TABLE launches ADD COLUMN IF NOT EXISTS treasury TEXT;
 -- A payout transaction's expiry, stored with its signature before it is sent: what lets a hot wallet pay at most once.
 ALTER TABLE payout_chunks ADD COLUMN IF NOT EXISTS last_valid_block_height BIGINT;
 
+-- Which process currently holds a job that must only run once at a time (the settler).
+CREATE TABLE IF NOT EXISTS leases (
+  name        TEXT PRIMARY KEY,
+  holder      TEXT NOT NULL,
+  expires_at  TIMESTAMPTZ NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS watcher_cursor (
   launch_id      TEXT PRIMARY KEY REFERENCES launches(id),
   last_signature TEXT,

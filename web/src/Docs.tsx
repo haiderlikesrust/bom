@@ -102,7 +102,7 @@ export function Docs() {
           <p>
             The pool is a normal Meteora pool, so it can be reached directly or through an aggregator. Those buys are recorded the
             same way, against the wallet that owns the token account receiving the placeholder. If a route makes the buyer unclear,
-            the buy is flagged on the launch page and reviewed by the platform before any payout.
+            the buy is flagged on the launch page. It is still paid like every other buy, to the wallet that owns that token account.
           </p>
         </section>
 
@@ -132,8 +132,12 @@ export function Docs() {
             <li>The treasury creates the real coin on pump.fun and buys the entire bonding curve in a <strong>single transaction</strong>. The treasury is both the creator and the buyer, so there is no gap for anyone to get in first. If the price is not exactly as expected, the transaction fails and nothing is spent.</li>
             <li>With the curve complete, the coin graduates to PumpSwap under pump.fun's normal rules.</li>
             <li>The coins bought are airdropped to buyers, pro rata to the placeholder tokens each wallet bought. Rounding is settled to the last unit, so the amounts add up exactly to what the treasury bought.</li>
-            <li>Any SOL left over from the raise after the launch is paid for is returned to buyers, pro rata to SOL paid.</li>
+            <li>Any SOL left over from the raise, after the launch and the airdrop transactions are paid for, is returned to buyers pro rata to SOL paid. A share under 0.001 SOL is not sent, and nothing is sent if less than 0.02 SOL is left in total.</li>
           </ol>
+          <p>
+            These steps run by themselves. A settlement service run by the platform takes each one as soon as the step before it
+            is confirmed, and nobody has to start it.
+          </p>
           <p>
             At today's pump.fun settings the curve holds 793.1 million of the coin's 1 billion supply, so buyers end up with
             about 79% between them. The remaining coins and the SOL collected by the curve become the coin's trading liquidity. Those
@@ -146,8 +150,9 @@ export function Docs() {
           <h3>If the launch cannot be completed</h3>
           <p>
             If the target was reached but the pump.fun purchase cannot go through, for example because pump.fun changed its pricing
-            and the curve now costs more than was raised, the launch is switched to the refund path and every buyer is refunded as
-            described below. The reason is shown on the launch page.
+            and the curve now costs more than was raised, or because pump.fun keeps rejecting the launch transaction, the launch
+            is switched to the refund path automatically and every buyer is refunded as described below. The reason is shown on
+            the launch page.
           </p>
         </section>
 
@@ -166,8 +171,9 @@ export function Docs() {
           </p>
           <h3>How long it takes</h3>
           <p>
-            There is no on-chain timer. Withdrawal and refunds are started by the platform, so they follow shortly after the
-            deadline rather than in the same second. The launch page shows which step a launch is on and how many wallets have been paid.
+            There is no on-chain timer. The platform's settlement service starts the withdrawal and the refunds by itself once the
+            deadline passes, so they follow shortly after the deadline rather than in the same second. If that service is down,
+            payouts wait until it is back. The launch page shows which step a launch is on and how many wallets have been paid.
           </p>
           <h3>What "exactly what you paid" covers</h3>
           <div className="table-wrap">
@@ -225,7 +231,8 @@ export function Docs() {
           <h3>After the hour</h3>
           <p>
             Buying closes when the target is reached or the hour is up. What comes next, withdrawing to the treasury and then the
-            launch or the refunds, is started by the platform, so it follows shortly after rather than in the same second.
+            launch or the refunds, is done automatically by the platform's settlement service, so it follows shortly after rather
+            than in the same second.
           </p>
         </section>
 
@@ -237,7 +244,8 @@ export function Docs() {
               <tbody>
                 <tr><td>Pool fee</td><td>Shown on each launch page (0.5% by default)</td><td>Part of every buy. Most of it stays with the pool and comes out with the raise; Meteora keeps a fifth of the fee as its protocol share.</td></tr>
                 <tr><td>pump.fun fee</td><td>About 1.25% of the curve purchase</td><td>Paid from the raise, only if the launch bonds. It is already included in the target.</td></tr>
-                <tr><td>Launch transaction costs</td><td>Around 0.1 SOL</td><td>Account rent, priority fees and the bundle tip, paid from the raise if the launch bonds. Included in the target.</td></tr>
+                <tr><td>Launch transaction costs</td><td>Around 0.1 SOL</td><td>Account rent and network fees, paid from the raise if the launch bonds. Included in the target.</td></tr>
+                <tr><td>Airdrop transaction costs</td><td>About 0.002 SOL per buyer</td><td>Rent for each buyer's coin account, plus network fees. Taken from what is left of the raise after the launch, so it reduces the leftover SOL returned to buyers, never the coins.</td></tr>
                 <tr><td>Refund transaction costs</td><td>Small</td><td>Paid by the operator, not deducted from refunds.</td></tr>
                 <tr><td>Opening a throw</td><td>About 0.03 SOL, plus the refund bond</td><td>Paid by the creator when the throw is created. See <a href="#launching">launching a throw</a>.</td></tr>
               </tbody>
@@ -279,7 +287,7 @@ export function Docs() {
           <div className="callout warn">
             <Icon name="alert" />
             <div>
-              <p><strong>What you are trusting.</strong> The platform. One key controls the treasury wallet, and there is no multisig and no second approval. If that key were stolen, lost or misused, the SOL from every open and unsettled throw could be taken or stuck. No program on chain forces the treasury to refund you. What you get instead is that every step is public: the wallet, the ledger and every payout can be checked by anyone.</p>
+              <p><strong>What you are trusting.</strong> The platform. One key controls the treasury wallet, and there is no multisig and no second approval. That key sits on the platform's server, where software sends withdrawals, launches and payouts without a person checking each one. If that key were stolen, lost or misused, the SOL from every open and unsettled throw could be taken or stuck. No program on chain forces the treasury to refund you. What you get instead is that every step is public: the wallet, the ledger and every payout can be checked by anyone.</p>
             </div>
           </div>
         </section>
@@ -324,7 +332,7 @@ export function Docs() {
           <h2>Risks</h2>
           <p>Read these before buying. Only put in what you can afford to lose.</p>
           <h3>One key holds the funds</h3>
-          <p>Refunds and airdrops are sent by the platform from a single treasury wallet. It is a hot wallet: its key is kept online so payouts can be made, and there is no multisig. If that key is stolen, lost or misused, funds from every unsettled throw could be taken, delayed or stuck. This is the main trust assumption.</p>
+          <p>Refunds and airdrops are sent by the platform from a single treasury wallet. It is a hot wallet: its key is kept on the platform's server, where an automatic service uses it to withdraw, launch and pay out, and there is no multisig. Nobody reviews those transactions before they are sent; the checks are the ones described on this page. If that key is stolen, lost or misused, funds from every unsettled throw could be taken, delayed or stuck. This is the main trust assumption.</p>
           <h3>The lock is fast, not instant</h3>
           <p>
             Without a custom program a buy and the lock cannot happen in one step. A bot can buy and sell inside a single
@@ -353,9 +361,9 @@ export function Docs() {
           <details><summary>Why can't I sell or move my placeholder tokens?</summary><p>They are locked on purpose, so the pool always holds what buyers paid. See <a href="#locked">why your tokens are locked</a>.</p></details>
           <details><summary>Can I buy more than once?</summary><p>Yes. All buys from the same wallet are added together in the ledger.</p></details>
           <details><summary>Can I get out before the hour is up?</summary><p>No. Once you buy, you are in until the launch bonds or the hour passes. That is what makes the refund exact for everyone.</p></details>
-          <details><summary>What happens to my placeholder tokens afterwards?</summary><p>They have no value once the pool is emptied. After accounts are unlocked you can burn them and close the account to recover its rent.</p></details>
+          <details><summary>What happens to my placeholder tokens afterwards?</summary><p>They have no value once the pool is emptied. Accounts are unlocked automatically once the throw is fully paid out. You can then burn them and close the account to recover its rent.</p></details>
           <details><summary>What if a throw reaches the target before the deadline?</summary><p>It ends early and moves straight to withdrawal and launch.</p></details>
-          <details><summary>What does "Halted" mean on a launch page?</summary><p>A safety check failed, usually the reconciliation. Funds stay where they are and no payout can run until the platform resolves it. The reason is shown on the page.</p></details>
+          <details><summary>What does "Halted" mean on a launch page?</summary><p>A safety check failed, usually the reconciliation. The automatic service stops touching that throw: funds stay where they are and no payout runs until a person at the platform resolves it. The reason is shown on the page.</p></details>
           <details><summary>Who pays for the refund transactions?</summary><p>The operator. Refund amounts are not reduced by transaction costs.</p></details>
           <details><summary>Will the real coin have the same address as the placeholder?</summary><p>No. The real coin is a new pump.fun token. Its address appears on the launch page once it exists. Treat any other token using the launch's name as fake.</p></details>
           <p style={{ marginTop: 28 }}><Link to="/" className="btn primary">See throws</Link></p>

@@ -159,6 +159,11 @@ export async function getLaunch(q: Queryable, launchId: string): Promise<Record<
   return r.rows[0];
 }
 
+/** The free-form notes kept on a throw: transaction attempts, the settler's progress, why it was aborted. */
+export function refsOf(l: Record<string, any>): Record<string, any> {
+  return typeof l.refs === "string" ? JSON.parse(l.refs) : (l.refs ?? {});
+}
+
 /** Moves a launch between states; refuses a transition that is not allowed from the current state. */
 export async function setStatus(
   q: Queryable, launchId: string, from: LaunchStatus[], to: LaunchStatus, haltedReason?: string,

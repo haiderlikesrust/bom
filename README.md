@@ -37,7 +37,8 @@ backend/src/payout    manifests and the idempotent payout engine
 backend/src/flows     launch state machine
 backend/src/chain     SPL Token, Meteora and pump.fun adapters, hot-wallet sending
 backend/src/watcher   records swaps, freezes buyer accounts, sweeps for mismatches
-backend/src/operator  the `op` command line
+backend/src/settler   finishes every throw by itself: withdraw, then launch + airdrop, or refund
+backend/src/operator  the `op` command line (creating throws by hand, inspection, manual recovery)
 backend/src/api       public read-only API (+ demo data server)
 backend/src/sim       simulated pool used by tests and the demo
 web/                  status site: home, /explore (every throw, searchable), throw page, buy panel, /launch, /docs
@@ -61,8 +62,8 @@ Simulated launches are labelled as such in the UI; explorer links and buying are
    `TREASURY_KEYPAIR` and `FREEZER_KEYPAIR` (see [backend/.env.example](backend/.env.example)); each takes the base58
    private key a wallet app exports, a JSON array, or a path to a file. `pnpm op wallets` prints both addresses for
    `TREASURY_PUBKEY` and `FREEZER_PUBKEY`. Fund each with a little SOL for fees.
-3. **Where each key lives.** The watcher needs the freezer key. Only the `op` commands need the treasury key; the
-   site and the watcher need its address at most. Keep `TREASURY_KEYPAIR` out of the site's environment.
+3. **Where each key lives.** The watcher needs the freezer key. The settler needs the treasury key. The site needs
+   neither, only the two addresses. Keep `TREASURY_KEYPAIR` out of the site's environment.
 4. **Reserve.** With `CREATOR_BOND=true` each creator posts their throw's reserve. For throws you open yourself, send
    the reserve to the treasury. It must cover Meteora's protocol share of pool fees (20% of the pool fee on everything
    raised, about 0.09 SOL per 86 SOL at 0.5%) plus a cushion for sandwich losses.
@@ -76,7 +77,8 @@ without broadcasting.
 
 ```
 pnpm op quote                                  # live pump.fun price and the resulting target
-pnpm watcher                                   # follows every throw; keep it running
+pnpm watcher                                   # follows every throw, locks accounts; keep it running
+pnpm settler                                   # finishes every throw once it ends; keep it running
 pnpm op launch:create --id sunb --name "Sunbird" --symbol SUNB --reserve 3   # or let creators use /launch
 pnpm api                                       # public status API
 pnpm op status --launch sunb
@@ -97,26 +99,48 @@ it is read back from the chain and passes `throwProblems` in [backend/src/throws
 supply, no mint authority, freeze authority, price range, the whole supply in the pool, and the treasury owning all
 liquidity. The creator's own token account is locked like any buyer's. All throws share the one treasury wallet.
 
-### Target reached
+### When a throw ends
+
+Nothing has to be run. The settler ([backend/src/settler/service.ts](backend/src/settler/service.ts)) reads each
+throw's status from the database and takes the one step that follows from it:
+
+| Status | What the settler does |
+|---|---|
+| `live`, past its deadline | reads the pool's last transactions into the ledger and marks it `expired` or `target_reached` |
+| `target_reached` / `expired` | compares the pool with the ledger, withdraws to the treasury, waits for the ledger to hold every pool transaction up to the withdrawal, reconciles again |
+| `withdrawn` | creates the coin on pump.fun and buys the whole curve in one transaction |
+| `launched` → `airdropping` | builds the airdrop list and sends it |
+| `complete` | returns the SOL left over (raise, minus launch and airdrop costs) pro rata; shares under 0.001 SOL are not sent, and nothing is sent below 0.02 SOL in total |
+| `expired` (withdrawn) → `refunding` | checks the refunds are fully funded, builds the refund list and sends it |
+
+Rules it follows:
+
+- **A failed reconciliation halts the throw.** A halted throw is never touched again until a person resolves it. A
+  difference between the pool and the ledger before the withdrawal is given `SETTLE_GRACE_MINUTES` (10) to clear,
+  because it is usually a buy that landed a moment ago.
+- **Every send is at most once.** The signature of each withdrawal, launch and payout chunk is stored before it is
+  broadcast; after a crash the settler looks that transaction up instead of sending another, and waits while it could
+  still land.
+- **A launch that cannot be completed becomes a refund.** If pump.fun's price for the curve is above what the throw
+  raised plus its reserve (read three times), or pump.fun keeps refusing the launch for `LAUNCH_GIVE_UP_MINUTES` (20),
+  every buyer is refunded. Network errors never count towards that, and it never gives up while a launch that was sent
+  could still land.
+- **One settler at a time.** It holds a lease in the `leases` table; a second copy stands by.
+- It only touches throws whose treasury is the wallet it holds the key for.
+
+What it is waiting for, when it is waiting, is in `launches.refs.settler` and in its logs. Once a throw is fully paid
+out, the watcher unlocks its buyers' placeholder accounts.
+
+### Doing a step by hand
+
+The same steps exist as commands, for recovery or a rehearsal. They share the settler's code and its at-most-once
+records, so running one while the settler is up is safe but pointless; stop the settler first if you want control.
 
 ```
 pnpm op settle --launch sunb                   # reconciles pool vs ledger, withdraws to the treasury, reconciles again
-pnpm op launch --launch sunb                   # create + buy the whole curve in one transaction; name, ticker and
-                                               # metadata default to the throw's own (/api/launches/sunb/coin.json)
-pnpm op payout:build --launch sunb --kind airdrop
-pnpm op payout:run --run 1
-pnpm op payout:build --launch sunb --kind surplus --surplus <SOL left over>   # optional, then payout:run
-pnpm op thaw --launch sunb
-```
-
-If the pump.fun purchase cannot be completed (for example its price rose and the raise no
-longer covers it; `launch` refuses to spend more than the throw raised plus its reserve): `pnpm op launch:abort --launch sunb --reason "..."`, then follow the refund steps.
-
-### Deadline passed
-
-```
-pnpm op settle --launch sunb                   # withdraws, reconciles, checks refunds are fully funded
-pnpm op payout:build --launch sunb --kind refund
+pnpm op launch --launch sunb                   # create + buy the whole curve in one transaction
+pnpm op launch:abort --launch sunb --reason "..."   # refund a throw that reached its target instead of launching it
+pnpm op payout:build --launch sunb --kind airdrop   # or refund, or surplus --surplus <SOL>
 pnpm op payout:run --run 1
 pnpm op thaw --launch sunb
 ```
@@ -159,7 +183,7 @@ pump.fun's price cannot be scaled down, but most of the flow can be exercised fo
 1. Run `op wallets`, then `launch:create --simulate`, then for real, with a throwaway symbol and a deadline an hour away.
 2. Start the watcher. Buy 0.01 SOL from two wallets through the site. Confirm both appear in the ledger and both accounts get frozen; note how long the freeze takes.
 3. Try to sell from a frozen account (it must fail).
-4. Let the deadline pass. Run the refund path end to end. Kill `payout:run` midway once and re-run it.
+4. Let the deadline pass with the settler running and watch it refund. Restart the settler midway once.
 5. Check each wallet received exactly what it paid and the page links every transaction.
 
 Only the pump.fun create-and-buy step remains untested after this; simulate it with `op launch --launch <id> --simulate`

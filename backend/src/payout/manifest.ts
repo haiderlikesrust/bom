@@ -48,8 +48,10 @@ export function airdropItems(rows: WalletLedger[], totalTokens: bigint): PayoutI
 }
 
 /** Leftover SOL after a successful launch, returned pro rata to net SOL paid. */
-export function surplusItems(rows: WalletLedger[], surplusLamports: bigint): PayoutItem[] {
-  return proRata(surplusLamports, rows.map((r) => ({ wallet: r.wallet, weight: r.netLamports })));
+export function surplusItems(rows: WalletLedger[], surplusLamports: bigint, minShareLamports = 0n): PayoutItem[] {
+  return proRata(surplusLamports, rows.map((r) => ({ wallet: r.wallet, weight: r.netLamports })))
+    .filter((it) => it.amount >= minShareLamports)
+    .map((it, i) => ({ ...it, seq: i }));
 }
 
 export function manifestHash(launchId: string, kind: PayoutKind, asset: string, items: PayoutItem[]): string {
