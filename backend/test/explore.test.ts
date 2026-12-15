@@ -136,6 +136,8 @@ describe("the explore list", () => {
     expect(parseExploreQuery({ limit: "abc", q: "x".repeat(200) })).toMatchObject({ limit: 24, offset: 0 });
     expect(parseExploreQuery({ q: "x".repeat(200) }).q).toHaveLength(64);
     expect(parseExploreQuery({})).toEqual({ q: "", group: null, sort: "newest", offset: 0, limit: 24 });
+    // Names every object has are not groups or sort orders.
+    expect(parseExploreQuery({ status: "toString", sort: "constructor" })).toMatchObject({ group: null, sort: "newest" });
   });
 });
 

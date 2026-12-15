@@ -14,7 +14,7 @@ import { getLaunch, launchTotals, logTx, walletLedger } from "../ledger/ledger";
 import { reconcile } from "../ledger/reconcile";
 import { getRun, runItems } from "../payout/manifest";
 import { deployer, freezer, openCtx, print, solToLamports, stableKeypair, treasury, type Ctx } from "./context";
-import { afterLaunch, afterWithdraw, launchCoin, LaunchUnaffordable, migrateCoin, payRun, refsOf, tokenAssetOf, withdrawThrow } from "./treasuryOps";
+import { afterLaunch, afterWithdraw, landedAttempt, launchCoin, LaunchUnaffordable, migrateCoin, payRun, refsOf, tokenAssetOf, withdrawThrow } from "./treasuryOps";
 
 const program = new Command().name("op").description("Boomerang launch operator");
 const SIM = "build and simulate against live state without broadcasting";
@@ -255,7 +255,9 @@ program.command("launch:abort").description("target reached but the pump.fun lau
   .requiredOption("--launch <id>").requiredOption("--reason <text>", "shown on the public status page")
   .action(async (o) => {
     const c = await openCtx();
-    const r = await abortLaunch(c.db, o.launch, o.reason);
+    // Throws while a launch transaction could still land; a landed one must be recorded, not aborted.
+    if (await landedAttempt(c, o.launch, "launchTx", 60_000)) throw new Error("the pump.fun launch landed; record it with the settler instead of aborting");
+    const r = await abortLaunch(c.db, o.launch, o.reason, { launchCannotLand: true });
     print({
       launch: o.launch, status: (await getLaunch(c.db, o.launch)).status, refundsFunded: r.refundsFunded,
       next: r.refundsFunded === null ? "op settle --launch <id>" : r.refundsFunded ? "op payout:build --launch <id> --kind refund" : "HALTED: top up the reserve; refunds are not fully funded",

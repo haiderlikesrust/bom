@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
-import { Addr, api, CoinMark, Icon, Link, Meter, navigate, sol, usePoll, type Launch as Throw, type SiteConfig } from "./lib";
+import { Addr, api, ApiError, CoinMark, Icon, Link, Meter, navigate, sol, usePoll, type Launch as Throw, type SiteConfig } from "./lib";
 
 interface Signer {
   connect(): Promise<{ publicKey: { toString(): string } }>;
@@ -7,7 +7,7 @@ interface Signer {
 }
 
 interface Terms { targetLamports: string; bondLamports: string; durationMinutes: number; poolFeeBps: number }
-type Progress = { id: string; done: true } | { id: string; done: false; transactions: { step: "mint" | "pool"; transaction: string }[] };
+type Progress = { id: string; done: true } | { id: string; done: false; token?: string; transactions: { step: "mint" | "pool"; transaction: string }[] };
 /** Where the creator is in the launch: which of the four steps is happening now. */
 type Stage = "form" | "preparing" | "sign-mint" | "send-mint" | "sign-pool" | "send-pool" | "listed";
 
@@ -24,7 +24,8 @@ function findSigner(): Signer | null {
 const duration = (minutes: number) => (minutes % 60 === 0 ? `${minutes / 60} hour${minutes === 60 ? "" : "s"}` : `${minutes} minutes`);
 const post = (body: unknown): RequestInit => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
-function readDraft(): { id: string; name: string; symbol: string } | null {
+/** `token` proves to the server that this browser started the draft; nobody else can continue or change it. */
+function readDraft(): { id: string; name: string; symbol: string; token?: string } | null {
   try {
     return JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "null");
   } catch {
@@ -117,7 +118,7 @@ export function Launch() {
     void attempt(async (signer, w) => {
       setStage("preparing");
       const p = await api<Progress>("/throws", post({ wallet: w, name, symbol, description, website, xUrl, image }));
-      localStorage.setItem(DRAFT_KEY, JSON.stringify({ id: p.id, name: name.trim(), symbol: symbol.trim().toUpperCase() }));
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ id: p.id, name: name.trim(), symbol: symbol.trim().toUpperCase(), token: p.done ? undefined : p.token }));
       await carry(signer, p);
     });
   };
@@ -125,10 +126,11 @@ export function Launch() {
   const resume = () => attempt(async (signer) => {
     setStage("preparing");
     try {
-      await carry(signer, await api<Progress>(`/throws/${draft!.id}/next`, { method: "POST" }));
+      await carry(signer, await api<Progress>(`/throws/${draft!.id}/next`, post({ token: draft!.token })));
     } catch (e) {
-      // A draft that never reached the chain cannot be continued; drop it so the form is usable again.
-      if (/start again|not found/i.test((e as Error).message)) localStorage.removeItem(DRAFT_KEY);
+      // Only when the server says nothing of this draft reached the chain is it dropped. Any other failure (a busy
+      // network, a transaction still confirming) leaves it here to continue: its token may already exist.
+      if (e instanceof ApiError && e.code === "draft_gone") localStorage.removeItem(DRAFT_KEY);
       throw e;
     }
   });

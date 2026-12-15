@@ -16,6 +16,9 @@ export interface Db extends Queryable {
 /** Production driver: node-postgres pool. */
 export function pgDb(connectionString: string): Db {
   const pool = new pg.Pool({ connectionString, max: 10 });
+  // An idle connection that drops (the database restarting, a network blip) is reported here. Without a listener
+  // Node treats it as fatal and the process exits; with one, the pool just opens a new connection on the next query.
+  pool.on("error", (e) => console.error(`[db] idle connection lost: ${e.message}`));
   return {
     async query<T>(sql: string, params: unknown[] = []) {
       const r = await pool.query(sql, params as unknown[]);

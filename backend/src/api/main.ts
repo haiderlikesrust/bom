@@ -11,7 +11,7 @@ if (process.env.NODE_ENV === "production" && cfg.DATABASE_URL.startsWith("pglite
 }
 const db = await openDb(cfg.DATABASE_URL);
 await migrate(db);
-const conn = new Connection(cfg.RPC_URL, "confirmed");
+const conn = new Connection(cfg.RPC_URL, { commitment: "confirmed", wsEndpoint: cfg.WS_URL });
 const app = await buildServer(db, cfg, conn);
 await serve(app, db, cfg.API_PORT);
 console.log(`status API on :${cfg.API_PORT} (${cfg.CLUSTER})`);

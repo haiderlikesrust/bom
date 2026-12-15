@@ -98,6 +98,11 @@ export async function runPayout(db: Db, runId: number, executor: PayoutExecutor)
     const idx = Number(c.chunk_index);
     if (c.status === "confirmed") continue;
     const chunkItems = await runItems(db, runId, idx);
+    // A throw halted while its payout is running stops at the next chunk, not at the end of the run.
+    if (idx > 0) {
+      const now = await getLaunch(db, run.launchId);
+      if (now.status === "halted") throw new PayoutHalted(`launch ${run.launchId} is halted: ${now.halted_reason}`);
+    }
 
     const state = await executor.chunkState(run, idx);
     if (state.executed) {

@@ -1,13 +1,25 @@
 import { big, type Db } from "../db/db";
-import { getLaunch, launchTotals, logTx, raiseFlag, setStatus, walletLedger, type LaunchStatus } from "../ledger/ledger";
+import { getLaunch, launchTotals, logTx, payableLedger, raiseFlag, refsOf, setStatus, type LaunchStatus, type PayableLedger } from "../ledger/ledger";
 import { latestPassing, reconcile, type ReconcileResult } from "../ledger/reconcile";
-import { airdropItems, buildRun, refundItems, surplusItems, type PayoutRun } from "../payout/manifest";
+import { airdropItems, buildRun, MIN_TRANSFER_LAMPORTS, refundItems, surplusItems, type PayoutRun } from "../payout/manifest";
+
+/**
+ * How long after the deadline a throw is left open before it may be expired.
+ * A buy that confirmed in the deadline's last second can take a few seconds to
+ * show up in the pool's transaction list, and expiring cannot be undone.
+ */
+export const EXPIRY_MARGIN_MS = 20_000;
 
 /**
  * Decides the fate of a live launch. Success is checked first, so a launch
  * that reached its target is never expired by a late-running watcher.
+ * `poolPrincipal` reads the SOL in the pool from the chain itself: while that
+ * is at or above the target the throw is not expired, however little the
+ * ledger has read so far.
  */
-export async function evaluateLaunch(db: Db, launchId: string, now: Date = new Date()): Promise<LaunchStatus> {
+export async function evaluateLaunch(
+  db: Db, launchId: string, now: Date = new Date(), opts: { poolPrincipal?: () => Promise<bigint> } = {},
+): Promise<LaunchStatus> {
   const l = await getLaunch(db, launchId);
   if (l.status !== "live") return l.status;
   const totals = await launchTotals(db, launchId);
@@ -16,6 +28,7 @@ export async function evaluateLaunch(db: Db, launchId: string, now: Date = new D
     return "target_reached";
   }
   if (now.getTime() >= new Date(l.deadline).getTime()) {
+    if (opts.poolPrincipal && (await opts.poolPrincipal()) >= big(l.target_lamports)) return "live";
     await setStatus(db, launchId, ["live"], "expired");
     return "expired";
   }
@@ -30,9 +43,15 @@ export async function evaluateLaunch(db: Db, launchId: string, now: Date = new D
  * was already withdrawn, the withdrawal is reconciled again, this time also
  * proving that the refunds are fully funded.
  */
-export async function abortLaunch(db: Db, launchId: string, reason: string): Promise<{ refundsFunded: boolean | null }> {
+export async function abortLaunch(
+  db: Db, launchId: string, reason: string, opts: { launchCannotLand?: boolean } = {},
+): Promise<{ refundsFunded: boolean | null }> {
   const l = await getLaunch(db, launchId);
   if (l.launch_signature) throw new Error("the pump.fun launch already happened; it cannot be aborted");
+  // A launch transaction that was sent may still land. Refunding next to it would pay for the curve and the refunds both.
+  if (refsOf(l).launchTx && !opts.launchCannotLand) {
+    throw new Error("a pump.fun launch transaction was sent for this throw; it can only be aborted once that transaction is known to have failed or expired");
+  }
   if (!["target_reached", "withdrawn"].includes(l.status)) {
     throw new Error(`only a launch that reached its target and has not launched can be aborted; '${launchId}' is '${l.status}'`);
   }
@@ -75,13 +94,18 @@ export async function settleWithdrawal(
 export async function recordLaunch(
   db: Db, launchId: string, a: { signature: string; mint: string; tokens: bigint; costLamports: bigint },
 ): Promise<void> {
+  // One transaction: a throw whose purchase is written down is always also moved on to the airdrop.
+  await db.tx(async (q) => {
+    const r = await q.query(
+      `UPDATE launches SET launch_signature=$2, real_mint=$3, real_tokens_bought=$4, launch_cost_lamports=$5, status='launched', updated_at=now()
+       WHERE id=$1 AND status='withdrawn' RETURNING id`,
+      [launchId, a.signature, a.mint, a.tokens.toString(), a.costLamports.toString()]);
+    if (r.rows.length) {
+      await logTx(q, launchId, "pump_launch", "confirmed", a.signature, { mint: a.mint, tokens: a.tokens.toString(), costLamports: a.costLamports.toString() });
+    }
+  });
   const l = await getLaunch(db, launchId);
-  if (l.launch_signature) return;
-  await db.query(
-    `UPDATE launches SET launch_signature=$2, real_mint=$3, real_tokens_bought=$4, launch_cost_lamports=$5, updated_at=now() WHERE id=$1`,
-    [launchId, a.signature, a.mint, a.tokens.toString(), a.costLamports.toString()]);
-  await logTx(db, launchId, "pump_launch", "confirmed", a.signature, { mint: a.mint, tokens: a.tokens.toString(), costLamports: a.costLamports.toString() });
-  await setStatus(db, launchId, ["withdrawn"], "launched");
+  if (!l.launch_signature) throw new Error(`launch ${launchId} is '${l.status}', so its pump.fun purchase cannot be recorded`);
 }
 
 /** pump.fun's price for the curve is more than this throw raised plus its reserve. */
@@ -108,7 +132,7 @@ export function launchSpendLimit(quotedCost: bigint, withdrawn: bigint, reserve:
  * launch to have failed and a passing post-withdrawal reconciliation that
  * also proved the refunds are fully funded.
  */
-export async function buildRefundRun(db: Db, launchId: string, chunkSize: number): Promise<PayoutRun> {
+export async function buildRefundRun(db: Db, launchId: string, chunkSize: number, exclude: Set<string> = new Set()): Promise<PayoutRun> {
   const l = await getLaunch(db, launchId);
   if (!["expired", "refunding"].includes(l.status)) {
     throw new Error(`refunds need an expired launch; '${launchId}' is '${l.status}'`);
@@ -116,20 +140,63 @@ export async function buildRefundRun(db: Db, launchId: string, chunkSize: number
   if (l.withdrawn_lamports === null) throw new Error("liquidity has not been withdrawn yet");
   const recId = await latestPassing(db, launchId, "withdrawal");
   if (recId === null) throw new Error("no passing withdrawal reconciliation; run reconcile first");
-  const rows = await walletLedger(db, launchId);
+  const rows = await payableLedger(db, launchId);
+  await flagUnpaid(db, launchId, rows);
   for (const r of rows) {
     if (r.netLamports < 0n) {
       await raiseFlag(db, launchId, "negative_net", r.wallet, null, {
         netLamports: r.netLamports.toString(), note: "took out more SOL than it paid in; receives no refund",
       });
+    } else if (r.netLamports > 0n && r.netLamports < MIN_TRANSFER_LAMPORTS) {
+      await raiseFlag(db, launchId, "refund_too_small", r.wallet, null, {
+        netLamports: r.netLamports.toString(), note: "below the smallest amount the network can always deliver; not sent, so it cannot block everyone else's refund",
+      });
     }
   }
-  const run = await buildRun(db, { launchId, kind: "refund", asset: "SOL", items: refundItems(rows), chunkSize, reconciliationId: recId });
+  const items = refundItems(rows, MIN_TRANSFER_LAMPORTS).filter((i) => !exclude.has(i.wallet)).map((it, seq) => ({ ...it, seq }));
+  const run = await buildRun(db, { launchId, kind: "refund", asset: "SOL", items, chunkSize, reconciliationId: recId });
   await setStatus(db, launchId, ["expired", "refunding"], "refunding");
   return run;
 }
 
-/** Airdrop manifest: the real coin split pro rata to net placeholder tokens in the ledger. */
+/** Notes on the throw which wallets are paid for less than they bought, and why. */
+async function flagUnpaid(db: Db, launchId: string, rows: PayableLedger[]): Promise<void> {
+  for (const r of rows) {
+    if (r.movedTokens <= 0n) continue;
+    await raiseFlag(db, launchId, "moved_out", r.wallet, null, {
+      movedTokens: r.movedTokens.toString(), paidForTokens: r.netTokens.toString(),
+      note: "these placeholder tokens had left the wallet when the pool was withdrawn; nothing is paid for them",
+    });
+  }
+}
+
+/**
+ * What it costs the treasury to deliver the coin to one wallet: the rent of
+ * the token account it opens there (which the wallet's owner can later close
+ * and keep), plus that wallet's share of the transaction fee.
+ */
+export const AIRDROP_ACCOUNT_LAMPORTS = 2_100_000n;
+/** Kept back from a throw's own money for the airdrop's remaining costs. */
+const AIRDROP_FEE_ALLOWANCE = 10_000_000n;
+
+/**
+ * How many wallets a throw can afford to deliver the coin to out of its own
+ * money: what it raised and its reserve, less what the curve cost. The
+ * treasury holds other throws' SOL as well, and opening token accounts for an
+ * unlimited number of wallets would be paid with that.
+ */
+export function airdropRecipientLimit(withdrawn: bigint, reserve: bigint, launchCost: bigint): number {
+  const budget = withdrawn + reserve - launchCost - AIRDROP_FEE_ALLOWANCE;
+  return budget <= 0n ? 0 : Number(budget / AIRDROP_ACCOUNT_LAMPORTS);
+}
+
+/**
+ * Airdrop manifest: the real coin split pro rata to the placeholder tokens
+ * each wallet bought and still holds. Every wallet's share is worked out over
+ * all of them. If the throw cannot afford a token account for every wallet,
+ * the largest shares are delivered and the smallest stay in the treasury,
+ * each recorded against its wallet: they are held, never given to someone else.
+ */
 export async function buildAirdropRun(db: Db, launchId: string, chunkSize: number): Promise<PayoutRun> {
   const l = await getLaunch(db, launchId);
   if (!["launched", "airdropping"].includes(l.status)) {
@@ -139,8 +206,19 @@ export async function buildAirdropRun(db: Db, launchId: string, chunkSize: numbe
   if (total <= 0n || !l.real_mint) throw new Error("real coin purchase has not been recorded");
   const recId = await latestPassing(db, launchId, "withdrawal");
   if (recId === null) throw new Error("no passing withdrawal reconciliation; run reconcile first");
-  const rows = await walletLedger(db, launchId);
-  const run = await buildRun(db, { launchId, kind: "airdrop", asset: l.real_mint, items: airdropItems(rows, total), chunkSize, reconciliationId: recId });
+  const rows = await payableLedger(db, launchId);
+  await flagUnpaid(db, launchId, rows);
+  const shares = airdropItems(rows, total);
+  const limit = airdropRecipientLimit(big(l.withdrawn_lamports), big(l.reserve_lamports), big(l.launch_cost_lamports));
+  const bySize = [...shares].sort((a, b) => (a.amount === b.amount ? (a.wallet < b.wallet ? -1 : 1) : a.amount > b.amount ? -1 : 1));
+  for (const held of bySize.slice(limit)) {
+    await raiseFlag(db, launchId, "airdrop_held", held.wallet, null, {
+      amount: held.amount.toString(), note: "this throw cannot afford a token account for every wallet; this share is held in the treasury",
+    });
+  }
+  const sent = new Set(bySize.slice(0, limit).map((s) => s.wallet));
+  const items = shares.filter((s) => sent.has(s.wallet)).map((s, i) => ({ ...s, seq: i }));
+  const run = await buildRun(db, { launchId, kind: "airdrop", asset: l.real_mint, items, chunkSize, reconciliationId: recId });
   await setStatus(db, launchId, ["launched", "airdropping"], "airdropping");
   return run;
 }
@@ -151,13 +229,15 @@ export async function buildAirdropRun(db: Db, launchId: string, chunkSize: numbe
  * smaller than an account's rent minimum fails if the wallet has been emptied,
  * and one failing transfer would hold up everyone else's.
  */
-export async function buildSurplusRun(db: Db, launchId: string, surplusLamports: bigint, chunkSize: number, minShareLamports = 0n): Promise<PayoutRun> {
+export async function buildSurplusRun(
+  db: Db, launchId: string, surplusLamports: bigint, chunkSize: number, minShareLamports = 0n, exclude: Set<string> = new Set(),
+): Promise<PayoutRun> {
   const l = await getLaunch(db, launchId);
   if (!["launched", "airdropping", "complete"].includes(l.status)) throw new Error("surplus is only paid after a successful launch");
   const recId = await latestPassing(db, launchId, "withdrawal");
   if (recId === null) throw new Error("no passing withdrawal reconciliation");
-  const rows = await walletLedger(db, launchId);
-  return buildRun(db, { launchId, kind: "surplus", asset: "SOL", items: surplusItems(rows, surplusLamports, minShareLamports), chunkSize, reconciliationId: recId });
+  const rows = await payableLedger(db, launchId);
+  return buildRun(db, { launchId, kind: "surplus", asset: "SOL", items: surplusItems(rows, surplusLamports, minShareLamports, exclude), chunkSize, reconciliationId: recId });
 }
 
 export async function markProposed(db: Db, runId: number, onchainRef: Record<string, unknown>): Promise<void> {

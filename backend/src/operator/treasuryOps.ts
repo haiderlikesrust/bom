@@ -1,4 +1,4 @@
-import { getAssociatedTokenAddressSync, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
+import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import { Connection, Keypair, PublicKey, type AddressLookupTableAccount, type Signer, type TransactionInstruction } from "@solana/web3.js";
 import bs58 from "bs58";
 import { attemptOutcome, type Attempt } from "../chain/attempt";
@@ -6,11 +6,12 @@ import { HotWalletPayoutExecutor, type TokenAsset } from "../chain/hotPayout";
 import { positionWithdrawable, withdrawInstructions } from "../chain/meteora";
 import { fetchPumpQuote, launchInstructions, migrateInstruction } from "../chain/pump";
 import { buildTx, confirm, createLookupTable, simulate, submit } from "../chain/send";
+import { listTokenAccounts } from "../chain/token";
 import { explorerTx } from "../core/config";
 import { lamportsToSol } from "../core/curve";
 import { big } from "../db/db";
 import { finishIfDone, LAUNCH_RENT_LAMPORTS, launchSpendLimit, LaunchUnaffordable, markProposed, recordLaunch, settleWithdrawal } from "../flows/flows";
-import { getLaunch, logTx, refsOf } from "../ledger/ledger";
+import { getLaunch, logTx, refsOf, saveHoldings } from "../ledger/ledger";
 import { runPayout, type PayoutProgress } from "../payout/engine";
 import { getRun } from "../payout/manifest";
 import type { TreasuryTxKey } from "../settler/ports";
@@ -50,6 +51,8 @@ export async function landedAttempt(c: Ctx, launchId: string, key: TreasuryTxKey
  */
 export async function sendOnce(
   c: Ctx, launchId: string, key: TreasuryTxKey, build: () => Promise<TreasuryTx>, simulateOnly: boolean, waitMs?: number,
+  /** The throw must still be in one of these states when the transaction is written down, or nothing is sent. */
+  whileStatus?: string[],
 ): Promise<string | null> {
   const prev = refsOf(await getLaunch(c.db, launchId))[key] as Attempt | undefined;
   if (prev && (await attemptOutcome(c.conn, prev, { waitMs })) === "landed") return prev.signature;
@@ -76,9 +79,10 @@ export async function sendOnce(
   // Written before the send, and only if no other process has written an attempt since we looked.
   const claimed = await c.db.query(
     `UPDATE launches SET refs = jsonb_set(refs, ARRAY[$2::text], $3::jsonb), updated_at=now()
-     WHERE id=$1 AND (refs->($2::text)->>'signature') IS NOT DISTINCT FROM $4 RETURNING id`,
-    [launchId, key, JSON.stringify(attempt), prev?.signature ?? null]);
-  if (!claimed.rows.length) throw new Error("another process is sending this transaction; nothing was sent");
+     WHERE id=$1 AND (refs->($2::text)->>'signature') IS NOT DISTINCT FROM $4
+       AND ($5::text[] IS NULL OR status = ANY($5::text[])) RETURNING id`,
+    [launchId, key, JSON.stringify(attempt), prev?.signature ?? null, whileStatus ?? null]);
+  if (!claimed.rows.length) throw new Error("another process is sending this transaction, or the throw has moved on; nothing was sent");
   await b.beforeSend?.();
   await c.conn.sendRawTransaction(built.tx.serialize(), { skipPreflight: true, maxRetries: 5 });
   await confirm(c.conn, attempt.signature, built.blockhash, built.lastValidBlockHeight);
@@ -128,9 +132,25 @@ export async function withdrawnBy(c: Ctx, l: Record<string, any>, signature: str
   const owner = new PublicKey(l.treasury);
   // The treasury's placeholder token account may be created (rent paid by the treasury) in the same transaction.
   const ata = getAssociatedTokenAddressSync(new PublicKey(l.placeholder_mint), owner, true);
-  const d = await lamportDelta(c.conn, signature, [owner, ata]);
+  // The SOL arrives wrapped and is unwrapped by closing the treasury's wrapped-SOL account. If that account already
+  // existed, its own rent comes back with it; counting the account too keeps that rent out of the withdrawal.
+  const wsol = getAssociatedTokenAddressSync(NATIVE_MINT, owner, true);
+  const d = await lamportDelta(c.conn, signature, [owner, ata, wsol]);
   // The treasury also paid the network fee out of the same balance; that is a cost, not something the pool kept.
   return { withdrawn: d.delta + (d.payer.equals(owner) ? d.fee : 0n), fee: d.fee };
+}
+
+/**
+ * Placeholder tokens each wallet holds right now, across all its token
+ * accounts. Read once the pool is withdrawn, this is what payouts are capped
+ * by: see payableLedger.
+ */
+export async function holdingsOf(c: Ctx, l: Record<string, any>): Promise<Map<string, bigint>> {
+  const held = new Map<string, bigint>();
+  for (const a of await listTokenAccounts(c.conn, new PublicKey(l.placeholder_mint))) {
+    if (a.amount > 0n) held.set(a.owner, (held.get(a.owner) ?? 0n) + a.amount);
+  }
+  return held;
 }
 
 /** Records the withdrawal from its transaction, reconciles it against the ledger, and halts on mismatch. */
@@ -138,6 +158,7 @@ export async function afterWithdraw(c: Ctx, launchId: string, signature: string)
   const l = await getLaunch(c.db, launchId);
   if (l.withdrawn_lamports !== null) return;
   const w = await withdrawnBy(c, l, signature);
+  await saveHoldings(c.db, launchId, await holdingsOf(c, l));
   const rec = await settleWithdrawal(c.db, launchId, w.withdrawn, signature, { feeLamports: w.fee.toString() });
   if (!rec.ok) {
     throw new Error(`HALTED after withdrawal: ${rec.reason}. Funds are in the treasury; nothing will be paid out until this is resolved.`);
@@ -180,7 +201,7 @@ export async function launchCoin(c: Ctx, launchId: string, o: {
           [launchId, mint.publicKey.toBase58(), name, symbol]);
       },
     };
-  }, !!o.simulateOnly, o.waitMs);
+  }, !!o.simulateOnly, o.waitMs, ["withdrawn"]);
 }
 
 /** What a confirmed launch transaction bought, read from chain: the coin, the units the treasury holds, and the cost. */

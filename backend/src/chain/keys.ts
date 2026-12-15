@@ -28,7 +28,13 @@ export function loadKeypair(value: string | undefined, name: string): Keypair {
   if (v.startsWith("[")) return parseSecret(v, name);
   // A base58 private key has no path separators or dots and is 43 to 88 characters long.
   if (/^[1-9A-HJ-NP-Za-km-z]{43,88}$/.test(v)) return parseSecret(v, name);
-  return parseSecret(readFileSync(v, "utf8"), name);
+  let file: string;
+  try {
+    file = readFileSync(v, "utf8");
+  } catch {
+    throw new Error(`${name} is not a base58 private key or a JSON array, and no file exists at that path (the value is not shown: it may be a key)`);
+  }
+  return parseSecret(file, name);
 }
 
 /** A wallet's address from its `*_PUBKEY` setting, or from its key when that is set in the same environment. */

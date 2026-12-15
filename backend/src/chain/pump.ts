@@ -59,14 +59,27 @@ export function presaleTargetLamports(quote: PumpQuote, fixedCostsLamports: bigi
  * apply). `amount` is exactly the curve's supply: if anyone has
  * somehow bought first, the buy fails instead of overpaying.
  */
+/**
+ * pump.fun's SDK adds 1% to the SOL amount it is given and puts the result on
+ * chain as the most the buy may cost. This is the largest amount to give it so
+ * that the on-chain limit does not exceed `maxCost`.
+ */
+export function sdkSolAmount(maxCost: bigint): bigint {
+  const limit = (s: bigint) => s + (s * 10n) / 1000n;
+  let s = (maxCost * 1000n) / 1010n;
+  while (limit(s + 1n) <= maxCost) s += 1n;
+  return s;
+}
+
 export async function launchInstructions(a: {
   quote: PumpQuote; mint: PublicKey; owner: PublicKey; name: string; symbol: string; uri: string; maxCostLamports: bigint;
 }): Promise<TransactionInstruction[]> {
-  if (a.maxCostLamports < a.quote.totalCostLamports) throw new Error("max cost is below the quoted cost of the curve");
+  const solAmount = sdkSolAmount(a.maxCostLamports);
+  if (solAmount + (solAmount * 10n) / 1000n < a.quote.totalCostLamports) throw new Error("max cost is below the quoted cost of the curve");
   return PUMP_SDK.createV2AndBuyInstructions({
     global: a.quote.global, mint: a.mint, name: a.name, symbol: a.symbol, uri: a.uri,
     creator: a.owner, user: a.owner, amount: a.quote.global.initialRealTokenReserves,
-    solAmount: new BN(a.maxCostLamports.toString()), mayhemMode: false,
+    solAmount: new BN(solAmount.toString()), mayhemMode: false,
   });
 }
 

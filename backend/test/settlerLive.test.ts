@@ -80,6 +80,44 @@ describe("settler on chain: is the ledger caught up with the withdrawal?", () =>
     await w.db.close();
   });
 
+  it("closes the ledger at the withdrawal: nothing after it is read as a buy", async () => {
+    const w = await liveWorld();
+    w.net.add("buy1");
+    const withdrawal = w.net.add("withdrawal");
+    w.net.add("swap-against-someone-elses-liquidity");
+    await w.db.query(`UPDATE launches SET refs = refs || '{"withdrawTx": {"signature": "withdrawal", "lastValidBlockHeight": 1}}'::jsonb WHERE id='test'`);
+    expect(await w.chain.catchUp(await w.launch(), withdrawal)).toBe(true);
+    expect(await w.cursor()).toBe(withdrawal);
+    expect((await w.launch()).refs.ledgerClosed).toBe(true);
+    // Later passes read nothing more.
+    w.net.add("another-late-swap");
+    expect(await w.chain.catchUp(await w.launch(), withdrawal)).toBe(true);
+    expect(await w.cursor()).toBe(withdrawal);
+    await w.db.close();
+  });
+
+  it("says the ledger is not read to the end while a transaction cannot be served", async () => {
+    const w = await liveWorld();
+    w.net.add("buy1");
+    w.net.add("buy2");
+    w.net.unavailable.add("buy1");
+    expect(await w.chain.catchUp(await w.launch())).toBe(false);
+    w.net.unavailable.clear();
+    expect(await w.chain.catchUp(await w.launch())).toBe(true);
+    expect(await w.cursor()).toBe("buy2");
+    await w.db.close();
+  });
+
+  it("reads the pool's whole history again when asked to, without recording anything twice", async () => {
+    const w = await liveWorld();
+    w.net.add("buy1");
+    w.net.add("buy2");
+    expect(await w.chain.catchUp(await w.launch())).toBe(true);
+    expect(await w.chain.catchUp(await w.launch(), undefined, true)).toBe(true);
+    expect(await w.cursor()).toBe("buy2");
+    await w.db.close();
+  });
+
   it("no while the node does not list the withdrawal yet", async () => {
     const w = await liveWorld();
     w.net.add("buy1");

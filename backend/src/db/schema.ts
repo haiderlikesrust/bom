@@ -189,4 +189,13 @@ CREATE TABLE IF NOT EXISTS watcher_cursor (
   last_slot      BIGINT,
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Placeholder tokens each wallet still held when the pool was withdrawn (launches.refs.heldAt says when).
+-- A wallet is never paid for more than it held then, whatever the swap ledger says it bought.
+CREATE TABLE IF NOT EXISTS holdings (
+  launch_id TEXT NOT NULL REFERENCES launches(id),
+  wallet    TEXT NOT NULL,
+  tokens    NUMERIC(40,0) NOT NULL,
+  PRIMARY KEY (launch_id, wallet)
+);
 `;

@@ -3,11 +3,12 @@ import {
   getAmountBFromLiquidityDelta, getBaseFeeParams, getCurrentPoint, getUnClaimLpFee, Rounding, SwapMode,
   type PoolState, type PositionState,
 } from "@meteora-ag/cp-amm-sdk";
+import { randomBytes } from "node:crypto";
 import {
-  createAssociatedTokenAccountIdempotentInstruction, createCloseAccountInstruction, getAssociatedTokenAddressSync,
-  NATIVE_MINT, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID,
+  AccountLayout, ASSOCIATED_TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createCloseAccountInstruction,
+  createInitializeAccount3Instruction, getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
-import { Connection, Keypair, PublicKey, type TransactionInstruction } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import BN from "bn.js";
 import type { PoolShape } from "../core/curve";
 
@@ -115,25 +116,65 @@ export async function withdrawInstructions(conn: Connection, a: {
   ];
 }
 
+/** The least a buy may receive: the quote less the allowed slippage, rounded down. */
+export function minimumOut(expected: bigint, slippageBps: number): bigint {
+  return (expected * BigInt(10_000 - slippageBps)) / 10_000n;
+}
+
+/**
+ * Sends a swap's output to `account` instead of the buyer's associated token
+ * account. The watcher locks a buyer's placeholder account seconds after their
+ * first buy, and a locked account cannot receive tokens, so every buy gets a
+ * token account of its own. Refuses anything it does not recognise, so a change
+ * in the SDK's instruction layout cannot silently send tokens somewhere else.
+ */
+export function redirectSwapOutput(ixs: TransactionInstruction[], ata: PublicKey, account: PublicKey): TransactionInstruction[] {
+  let replaced = 0;
+  const out: TransactionInstruction[] = [];
+  for (const ix of ixs) {
+    const mentions = ix.keys.some((k) => k.pubkey.equals(ata));
+    if (!mentions) {
+      out.push(ix);
+    } else if (ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
+      // The SDK's "create the associated account if missing": not needed, and it would cost rent for an unused account.
+    } else if (ix.programId.equals(CP_AMM_PROGRAM_ID)) {
+      replaced += ix.keys.filter((k) => k.pubkey.equals(ata)).length;
+      out.push(new TransactionInstruction({
+        programId: ix.programId, data: ix.data,
+        keys: ix.keys.map((k) => (k.pubkey.equals(ata) ? { ...k, pubkey: account } : k)),
+      }));
+    } else {
+      throw new Error("the swap uses the buyer's token account in a way this server does not recognise");
+    }
+  }
+  if (replaced !== 1) throw new Error("could not point the swap at a new token account");
+  return out;
+}
+
 /**
  * A buy for the status page's buy panel: partial-fill so the buy that crosses
  * the top of the range succeeds and is charged only for what it got, with a
- * tight minimum-out. A tight slippage limit is the buyer's real protection
- * against being sandwiched in the moment before their account is frozen.
+ * minimum-out. The slippage limit is the buyer's real protection against being
+ * sandwiched in the moment before their account is frozen. The tokens land in
+ * a new token account owned by the buyer (derived from their wallet and a
+ * random seed, so only the buyer signs), never in an account that may already
+ * be locked.
  */
 export async function buildBuyInstructions(conn: Connection, a: {
   pool: PublicKey; buyer: PublicKey; lamports: bigint; slippageBps: number;
-}): Promise<{ instructions: TransactionInstruction[]; expectedTokens: bigint; minTokens: bigint; consumedLamports: bigint }> {
+}): Promise<{ instructions: TransactionInstruction[]; expectedTokens: bigint; minTokens: bigint; consumedLamports: bigint; tokenAccount: PublicKey }> {
   const amm = new CpAmm(conn);
   const poolState = await amm.fetchPoolState(a.pool);
   const quote = amm.getQuote2({
-    inputTokenMint: NATIVE_MINT, slippage: a.slippageBps / 100,
+    // The SDK reads this as basis points. Its own minimum is not used: see minimumOut.
+    inputTokenMint: NATIVE_MINT, slippage: a.slippageBps,
     currentPoint: await getCurrentPoint(conn, poolState.activationType), poolState,
     tokenADecimal: PLACEHOLDER_DECIMALS, tokenBDecimal: 9, hasReferral: false,
     swapMode: SwapMode.PartialFill, amountIn: bn(a.lamports),
   });
   const expected = toBig(quote.outputAmount);
-  const min = quote.minimumAmountOut ? toBig(quote.minimumAmountOut) : (expected * BigInt(10_000 - a.slippageBps)) / 10_000n;
+  if (expected <= 0n) throw new Error("this throw has nothing left to buy");
+  const min = minimumOut(expected, a.slippageBps);
   const tx = await amm.swap2({
     payer: a.buyer, pool: a.pool, inputTokenMint: NATIVE_MINT, outputTokenMint: poolState.tokenAMint,
     tokenAMint: poolState.tokenAMint, tokenBMint: poolState.tokenBMint,
@@ -141,7 +182,19 @@ export async function buildBuyInstructions(conn: Connection, a: {
     tokenAProgram: TOKEN_PROGRAM_ID, tokenBProgram: TOKEN_PROGRAM_ID, referralTokenAccount: null, poolState,
     swapMode: SwapMode.PartialFill, amountIn: bn(a.lamports), minimumAmountOut: bn(min),
   });
-  return { instructions: tx.instructions, expectedTokens: expected, minTokens: min, consumedLamports: toBig(quote.includedFeeInputAmount) };
+  const seed = randomBytes(16).toString("hex");
+  const tokenAccount = await PublicKey.createWithSeed(a.buyer, seed, TOKEN_PROGRAM_ID);
+  const rent = await conn.getMinimumBalanceForRentExemption(AccountLayout.span);
+  const ata = getAssociatedTokenAddressSync(poolState.tokenAMint, a.buyer, true);
+  const instructions = [
+    SystemProgram.createAccountWithSeed({
+      fromPubkey: a.buyer, newAccountPubkey: tokenAccount, basePubkey: a.buyer, seed, lamports: rent,
+      space: AccountLayout.span, programId: TOKEN_PROGRAM_ID,
+    }),
+    createInitializeAccount3Instruction(tokenAccount, poolState.tokenAMint, a.buyer),
+    ...redirectSwapOutput(tx.instructions, ata, tokenAccount),
+  ];
+  return { instructions, expectedTokens: expected, minTokens: min, consumedLamports: toBig(quote.includedFeeInputAmount), tokenAccount };
 }
 
 export { CP_AMM_PROGRAM_ID, derivePositionAddress, derivePositionNftAccount, TOKEN_2022_PROGRAM_ID };

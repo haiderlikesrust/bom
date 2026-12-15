@@ -49,10 +49,20 @@ export interface SiteConfig {
 
 const BASE = import.meta.env.VITE_API_BASE ?? "";
 
+/** A failed request. `code` is set when the server says exactly what went wrong, so the page need not read the wording. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) {
+    super(message);
+  }
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}/api${path}`, init);
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((body as { error?: string }).error ?? `request failed (${res.status})`);
+  if (!res.ok) {
+    const b = body as { error?: string; code?: string };
+    throw new ApiError(b.error ?? `request failed (${res.status})`, res.status, b.code);
+  }
   return body as T;
 }
 

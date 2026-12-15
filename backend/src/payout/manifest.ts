@@ -10,10 +10,18 @@ export interface PayoutItem {
   amount: bigint;
 }
 
+/**
+ * The smallest amount of SOL that can always be delivered: an account holding
+ * less than this is not allowed to exist, so a smaller transfer to a wallet
+ * that has been emptied fails, and it would take its whole transaction (every
+ * other wallet in it) down with it.
+ */
+export const MIN_TRANSFER_LAMPORTS = 890_880n;
+
 /** Refund = exactly the SOL each wallet paid, minus anything it already took out by selling. */
-export function refundItems(rows: WalletLedger[]): PayoutItem[] {
+export function refundItems(rows: WalletLedger[], minLamports = 0n): PayoutItem[] {
   return rows
-    .filter((r) => r.netLamports > 0n)
+    .filter((r) => r.netLamports > 0n && r.netLamports >= minLamports)
     .sort((a, b) => (a.wallet < b.wallet ? -1 : 1))
     .map((r, i) => ({ seq: i, wallet: r.wallet, amount: r.netLamports }));
 }
@@ -48,9 +56,9 @@ export function airdropItems(rows: WalletLedger[], totalTokens: bigint): PayoutI
 }
 
 /** Leftover SOL after a successful launch, returned pro rata to net SOL paid. */
-export function surplusItems(rows: WalletLedger[], surplusLamports: bigint, minShareLamports = 0n): PayoutItem[] {
+export function surplusItems(rows: WalletLedger[], surplusLamports: bigint, minShareLamports = 0n, exclude: Set<string> = new Set()): PayoutItem[] {
   return proRata(surplusLamports, rows.map((r) => ({ wallet: r.wallet, weight: r.netLamports })))
-    .filter((it) => it.amount >= minShareLamports)
+    .filter((it) => it.amount >= minShareLamports && !exclude.has(it.wallet))
     .map((it, i) => ({ ...it, seq: i }));
 }
 

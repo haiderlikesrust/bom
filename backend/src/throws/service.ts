@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
 import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID, unpackMint } from "@solana/spl-token";
 import { Connection, Keypair, PublicKey, SystemProgram, VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
+import { AttemptInFlight, attemptOutcome } from "../chain/attempt";
 import { addressOf } from "../chain/keys";
 import {
   createPresalePool, derivePositionAddress, derivePositionNftAccount, PLACEHOLDER_DECIMALS, toBig, TOKEN_2022_PROGRAM_ID,
@@ -67,7 +68,12 @@ export async function throwTerms(conn: Connection, cfg: Config): Promise<ThrowTe
 export type ThrowStep = "mint" | "pool";
 export type ThrowProgress =
   | { id: string; done: true }
-  | { id: string; done: false; transactions: { step: ThrowStep; transaction: string }[] };
+  | { id: string; done: false; transactions: { step: ThrowStep; transaction: string }[]; token?: string };
+
+/** A draft that can no longer be finished: nothing of it reached the chain. The site forgets it on this error alone. */
+export class DraftGone extends Error {
+  readonly code = "draft_gone";
+}
 
 /** Stored on the draft: what was built for the creator to sign, and what the chain must look like afterwards. */
 interface CreateRefs {
@@ -84,10 +90,23 @@ interface CreateRefs {
   sqrtMaxPrice: string;
   liquidity: string;
   bondLamports: string;
+  /** sha256 of the secret handed to the creator's browser; picking a draft up again needs the secret. */
+  tokenHash?: string;
 }
 
 const b64 = (tx: VersionedTransaction) => Buffer.from(tx.serialize()).toString("base64");
 const messageHash = (tx: VersionedTransaction) => createHash("sha256").update(tx.message.serialize()).digest("hex");
+const sha256 = (v: string) => createHash("sha256").update(v).digest();
+
+/** What became of a transaction this server relayed, without waiting: landed, gone for good, or still able to land. */
+async function relayed(conn: Connection, signature: string, lastValidBlockHeight: number): Promise<"landed" | "gone" | "pending"> {
+  try {
+    return (await attemptOutcome(conn, { signature, lastValidBlockHeight }, { waitMs: 0 })) === "landed" ? "landed" : "gone";
+  } catch (e) {
+    if (e instanceof AttemptInFlight) return "pending";
+    throw e;
+  }
+}
 
 function createRefs(l: Record<string, any>): CreateRefs {
   const refs = (typeof l.refs === "string" ? JSON.parse(l.refs) : l.refs) ?? {};
@@ -113,14 +132,20 @@ async function buildPoolTx(conn: Connection, cfg: Config, setup: LaunchSetup, cr
   return { ...built, pool: pool.pool, positionNft: positionNft.publicKey, liquidity: pool.liquidity };
 }
 
-/** Drafts nobody signed, and images no throw uses, do not stay in the database. */
+/** Drafts nobody signed, and images no throw uses, do not stay in the database. Tidying up never fails a request. */
 async function pruneAbandoned(db: Db): Promise<void> {
-  await db.query(
-    `DELETE FROM launches WHERE status='draft' AND creator IS NOT NULL AND created_at < now() - interval '6 hours'
-       AND refs->'create'->>'mintSig' IS NULL`);
-  await db.query(
-    `DELETE FROM images WHERE created_at < now() - interval '6 hours'
-       AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.image_id = images.id)`);
+  try {
+    await db.query(
+      `DELETE FROM launches l WHERE status='draft' AND creator IS NOT NULL AND created_at < now() - interval '6 hours'
+         AND refs->'create'->>'mintSig' IS NULL AND refs->'create'->>'poolSig' IS NULL
+         AND NOT EXISTS (SELECT 1 FROM tx_log t WHERE t.launch_id = l.id)
+         AND NOT EXISTS (SELECT 1 FROM flags f WHERE f.launch_id = l.id)`);
+    await db.query(
+      `DELETE FROM images WHERE created_at < now() - interval '6 hours'
+         AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.image_id = images.id)`);
+  } catch (e) {
+    console.error(`could not prune abandoned drafts: ${(e as Error).message}`);
+  }
 }
 
 /**
@@ -151,8 +176,9 @@ export async function prepareThrow(db: Db, conn: Connection, cfg: Config, input:
   const mintTx = await buildTx(conn, creator, mintIxs, [mint], { cuLimit: 200_000, priorityMicroLamports: cfg.PRIORITY_FEE_MICROLAMPORTS });
   const poolTx = await buildPoolTx(conn, cfg, setup, creator, mint.publicKey, terms.shape, terms.bondLamports);
 
+  const token = randomBytes(24).toString("base64url");
   const create: CreateRefs = {
-    creator: input.wallet, pool: poolTx.pool.toBase58(),
+    creator: input.wallet, pool: poolTx.pool.toBase58(), tokenHash: sha256(token).toString("hex"),
     mintMsg: messageHash(mintTx.tx), mintLvbh: mintTx.lastValidBlockHeight,
     poolMsg: messageHash(poolTx.tx), poolLvbh: poolTx.lastValidBlockHeight,
     placeholderAmount: terms.shape.placeholderAmount.toString(), sqrtMinPrice: terms.shape.sqrtMinPrice.toString(),
@@ -170,7 +196,7 @@ export async function prepareThrow(db: Db, conn: Connection, cfg: Config, input:
         cfg.POOL_FEE_BPS, poolTx.positionNft.toBase58(), input.description, input.website, input.xUrl, input.image.id, input.wallet,
         JSON.stringify({ create })]);
   });
-  return { id, done: false, transactions: [{ step: "mint", transaction: b64(mintTx.tx) }, { step: "pool", transaction: b64(poolTx.tx) }] };
+  return { id, token, done: false, transactions: [{ step: "mint", transaction: b64(mintTx.tx) }, { step: "pool", transaction: b64(poolTx.tx) }] };
 }
 
 /** Turns a failed simulation into something a creator can act on. */
@@ -179,7 +205,7 @@ function simulationError(err: unknown, logs: string[]): Error {
   if (/insufficient (lamports|funds)|InsufficientFundsForRent|InsufficientFundsForFee|"Custom":1\b/i.test(text)) {
     return new Error("Your wallet does not hold enough SOL for the network rent, fees and the refund bond.");
   }
-  if (/BlockhashNotFound/i.test(text)) return new Error("The signature came too late and the transaction expired. Start again.");
+  if (/BlockhashNotFound/i.test(text)) return new Error("The approval came too late and the transaction expired before it was sent. Press Continue to pick the throw up again.");
   const last = logs.filter((l) => /error|failed/i.test(l)).pop() ?? JSON.stringify(err);
   return new Error(`The network would reject this transaction, so it was not sent: ${last}`);
 }
@@ -200,7 +226,14 @@ async function relay(db: Db, conn: Connection, id: string, step: ThrowStep, tx: 
     if (attempt >= 3) throw simulationError(sim.value.err, sim.value.logs ?? []);
     await new Promise((r) => setTimeout(r, 900));
   }
-  await setCreateRefs(db, id, step === "mint" ? { mintSig: signature } : { poolSig: signature });
+  // Written down before it is sent, and only while this is still the transaction the draft expects: a pool
+  // transaction that was rebuilt in the meantime carries another position, and must never be the one that lands.
+  const field = step === "mint" ? "mint" : "pool";
+  const claimed = await db.query(
+    `UPDATE launches SET refs = jsonb_set(refs, ARRAY['create', $2::text], to_jsonb($3::text)), updated_at=now()
+     WHERE id=$1 AND status='draft' AND refs->'create'->>($4::text) = $5 RETURNING id`,
+    [id, `${field}Sig`, signature, `${field}Msg`, messageHash(tx)]);
+  if (!claimed.rows.length) throw new Error("This throw was prepared again in the meantime, so nothing was sent. Press Continue to pick it up.");
   await conn.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 5 });
   await confirm(conn, signature, tx.message.recentBlockhash, lastValidBlockHeight);
   await logTx(db, id, step === "mint" ? "placeholder_mint" : "pool_create", "confirmed", signature, {});
@@ -292,27 +325,65 @@ export async function activateThrow(db: Db, conn: Connection, cfg: Config, id: s
   return { id, done: true };
 }
 
+/** True when `token` is the secret this draft's creator was given. */
+function holdsDraft(c: CreateRefs, token: string | undefined): boolean {
+  if (!c.tokenHash || !token) return false;
+  const want = Buffer.from(c.tokenHash, "hex");
+  const got = sha256(token);
+  return want.length === got.length && timingSafeEqual(want, got);
+}
+
 /**
  * Where a draft stands, read from the chain: listed already, ready to be
  * listed, waiting for a (freshly built) pool transaction, or never broadcast.
+ * Only the browser that started the draft may do this (it holds the draft's
+ * secret), and a new pool transaction is only built once the previous one can
+ * no longer land: two pool transactions for one throw would each create a
+ * different position, and only one of them is the one this draft checks.
  */
-export async function nextThrowStep(db: Db, conn: Connection, cfg: Config, id: string): Promise<ThrowProgress> {
-  const l = await getLaunch(db, id);
+export async function nextThrowStep(db: Db, conn: Connection, cfg: Config, id: string, token?: string): Promise<ThrowProgress> {
+  let l: Record<string, any>;
+  try {
+    l = await getLaunch(db, id);
+  } catch {
+    throw new DraftGone("This draft no longer exists. Start again from the form; nothing was charged.");
+  }
   if (l.status !== "draft") return { id, done: true };
+  const c = createRefs(l);
+  if (!holdsDraft(c, token)) throw new Error("This draft can only be continued from the browser that started it.");
+  return continueDraft(db, conn, cfg, l);
+}
+
+async function continueDraft(db: Db, conn: Connection, cfg: Config, l: Record<string, any>): Promise<ThrowProgress> {
+  const id = l.id as string;
   const c = createRefs(l);
   const setup = requireSetup(cfg);
   const mint = new PublicKey(l.placeholder_mint);
   if (await conn.getAccountInfo(new PublicKey(c.pool), "confirmed")) return activateThrow(db, conn, cfg, id);
+  if (c.poolSig) {
+    const was = await relayed(conn, c.poolSig, c.poolLvbh);
+    if (was === "landed") return activateThrow(db, conn, cfg, id);
+    if (was === "pending") throw new Error("The pool transaction is still being confirmed. Wait a minute, then press Continue.");
+  }
   if (!(await conn.getAccountInfo(mint, "confirmed"))) {
-    throw new Error("Nothing was sent for this draft before its transactions expired. Start again from the form; nothing was charged.");
+    const was = c.mintSig ? await relayed(conn, c.mintSig, c.mintLvbh) : "gone";
+    if (was !== "gone") throw new Error("The token transaction is still being confirmed. Wait a minute, then press Continue.");
+    throw new DraftGone("Nothing was sent for this draft before its transactions expired. Start again from the form; nothing was charged.");
   }
   const shape: PoolShape = {
     placeholderAmount: big(c.placeholderAmount), sqrtMinPrice: big(c.sqrtMinPrice), sqrtMaxPrice: big(c.sqrtMaxPrice),
     selloutLamports: big(l.sellout_lamports),
   };
   const poolTx = await buildPoolTx(conn, cfg, setup, new PublicKey(c.creator), mint, shape, big(c.bondLamports));
-  await setCreateRefs(db, id, { poolMsg: messageHash(poolTx.tx), poolLvbh: poolTx.lastValidBlockHeight, liquidity: poolTx.liquidity.toString() });
-  await db.query(`UPDATE launches SET position_nft=$2, updated_at=now() WHERE id=$1 AND status='draft'`, [id, poolTx.positionNft.toBase58()]);
+  // One statement, and only if nothing was relayed since this draft was read: the position recorded here is always
+  // the one the current pool transaction creates.
+  const patch = { poolMsg: messageHash(poolTx.tx), poolLvbh: poolTx.lastValidBlockHeight, liquidity: poolTx.liquidity.toString() };
+  const swapped = await db.query(
+    `UPDATE launches SET position_nft=$2, refs = jsonb_set(refs, '{create}', ((refs->'create') - 'poolSig') || $3::jsonb), updated_at=now()
+     WHERE id=$1 AND status='draft' AND refs->'create'->>'poolMsg' = $4
+       AND (refs->'create'->>'poolSig') IS NOT DISTINCT FROM $5 RETURNING id`,
+    [id, poolTx.positionNft.toBase58(), JSON.stringify(patch), c.poolMsg, c.poolSig ?? null]);
+  if (!swapped.rows.length) throw new Error("This throw changed while it was being prepared. Press Continue again.");
   return { id, done: false, transactions: [{ step: "pool", transaction: b64(poolTx.tx) }] };
 }
 
@@ -333,11 +404,11 @@ export async function submitThrow(db: Db, conn: Connection, cfg: Config, id: str
   }
   const mintTx = byHash.get(c.mintMsg);
   const poolTx = byHash.get(c.poolMsg);
-  if (!mintTx && !poolTx) throw new Error("These are not the transactions prepared for this throw. Start again from the form.");
+  if (!mintTx && !poolTx) throw new Error("These are not the transactions prepared for this throw. Press Continue to get the current one.");
   if (mintTx && !(await conn.getAccountInfo(new PublicKey(l.placeholder_mint), "confirmed"))) {
     await relay(db, conn, id, "mint", mintTx, c.mintLvbh);
   }
-  if (!poolTx) return nextThrowStep(db, conn, cfg, id);
+  if (!poolTx) return continueDraft(db, conn, cfg, await getLaunch(db, id));
   if (!(await conn.getAccountInfo(new PublicKey(c.pool), "confirmed"))) await relay(db, conn, id, "pool", poolTx, c.poolLvbh);
   return activateThrow(db, conn, cfg, id);
 }

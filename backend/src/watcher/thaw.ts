@@ -17,7 +17,7 @@ export async function thawFinished(
 ): Promise<number> {
   const rows = await db.query<{ launch_id: string; mint: string; address: string }>(
     `SELECT t.launch_id, l.placeholder_mint AS mint, t.address FROM token_accounts t JOIN launches l ON l.id = t.launch_id
-     WHERE l.cluster=$1 AND l.freezer=$2 AND l.status IN ('refunded','complete') AND l.withdrawn_lamports IS NOT NULL AND t.state='frozen'
+     WHERE l.cluster=$1 AND l.freezer=$2 AND l.status IN ('refunded','complete') AND l.withdrawn_lamports IS NOT NULL AND t.state IN ('frozen','freeze_submitted')
      ORDER BY t.launch_id, t.address LIMIT 200`,
     [cluster, freezer.publicKey.toBase58()]);
   const byLaunch = new Map<string, { mint: string; addresses: string[] }>();

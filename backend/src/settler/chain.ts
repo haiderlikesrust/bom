@@ -1,9 +1,9 @@
 import { PublicKey } from "@solana/web3.js";
-import { positionWithdrawable } from "../chain/meteora";
+import { fetchPool, positionWithdrawable } from "../chain/meteora";
 import type { Ctx } from "../operator/context";
 import { treasury } from "../operator/context";
 import {
-  hotExecutor, lamportDelta, landedAttempt, launchCoin, launchResult, migrateCoin, withdrawnBy, withdrawThrow,
+  holdingsOf, hotExecutor, lamportDelta, landedAttempt, launchCoin, launchResult, migrateCoin, withdrawnBy, withdrawThrow,
 } from "../operator/treasuryOps";
 import type { SettleChain } from "./ports";
 import { Watcher } from "../watcher/service";
@@ -17,10 +17,11 @@ export function liveChain(c: Ctx): SettleChain {
   return {
     treasury: owner.toBase58(),
 
-    async catchUp(l, through) {
+    async catchUp(l, through, rescan) {
       const w = new Watcher(c.db, c.conn, l.id, null, { pollIntervalMs: 0, sweepIntervalMs: 0, priorityMicroLamports: 0, log: () => undefined });
       await w.init();
-      await w.pollLedger();
+      await w.pollLedger({ rescan });
+      if (!w.atHead) return false;
       if (!through) return true;
       const cur = await c.db.query<{ last_signature: string | null }>(`SELECT last_signature FROM watcher_cursor WHERE launch_id=$1`, [l.id]);
       const at = cur.rows[0]?.last_signature ?? null;
@@ -31,7 +32,7 @@ export function liveChain(c: Ctx): SettleChain {
       const pool = new PublicKey(l.pool);
       let before: string | undefined;
       let cursorSeen = false;
-      for (let page = 0; page < 10; page++) {
+      for (let page = 0; page < 200; page++) {
         const list = await c.conn.getSignaturesForAddress(pool, { before, limit: 1000 }, "confirmed");
         for (const sig of list) {
           if (sig.signature === at) cursorSeen = true;
@@ -45,6 +46,22 @@ export function liveChain(c: Ctx): SettleChain {
 
     async withdrawable(l) {
       return (await positionWithdrawable(c.conn, new PublicKey(l.pool), new PublicKey(l.position))).totalLamports;
+    },
+
+    async principal(l) {
+      return (await fetchPool(c.conn, new PublicKey(l.pool))).principalLamports;
+    },
+
+    holdings: (l) => holdingsOf(c, l),
+
+    async unpayable(wallets) {
+      const out = new Set<string>();
+      for (let i = 0; i < wallets.length; i += 100) {
+        const part = wallets.slice(i, i + 100);
+        const infos = await c.conn.getMultipleAccountsInfo(part.map((w) => new PublicKey(w)), "confirmed");
+        infos.forEach((info, j) => { if (info?.executable) out.add(part[j]!); });
+      }
+      return out;
     },
 
     landed: (l, key) => landedAttempt(c, l.id, key, WAIT_MS),

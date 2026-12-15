@@ -106,10 +106,10 @@ throw's status from the database and takes the one step that follows from it:
 
 | Status | What the settler does |
 |---|---|
-| `live`, past its deadline | reads the pool's last transactions into the ledger and marks it `expired` or `target_reached` |
-| `target_reached` / `expired` | compares the pool with the ledger, withdraws to the treasury, waits for the ledger to hold every pool transaction up to the withdrawal, reconciles again |
+| `live`, 20 s past its deadline | reads the pool's last transactions into the ledger and marks it `expired` or `target_reached`. Only on a ledger read to the end, and never `expired` while the pool itself holds the target |
+| `target_reached` / `expired` | compares the pool with the ledger, withdraws to the treasury, waits for the ledger to hold every pool transaction up to the withdrawal (the ledger is closed there: later swaps are not buys), records what every wallet holds, reconciles again |
 | `withdrawn` | creates the coin on pump.fun and buys the whole curve in one transaction |
-| `launched` → `airdropping` | builds the airdrop list and sends it |
+| `launched` → `airdropping` | builds the airdrop list and sends it. A throw opens only as many coin accounts as its own money pays for (`airdropRecipientLimit`); beyond that the smallest shares stay in the treasury, flagged `airdrop_held` |
 | `complete` | returns the SOL left over (raise, minus launch and airdrop costs) pro rata; shares under 0.001 SOL are not sent, and nothing is sent below 0.02 SOL in total |
 | `expired` (withdrawn) → `refunding` | checks the refunds are fully funded, builds the refund list and sends it |
 
@@ -158,6 +158,15 @@ pnpm op thaw --launch sunb
   expired unseen ([backend/src/chain/attempt.ts](backend/src/chain/attempt.ts)). Two processes cannot both claim a
   chunk. `payout:run` can be killed at any point and re-run; tests crash it at three points and confirm every wallet
   is paid exactly once. The withdrawal and the pump.fun launch are sent under the same rule.
+- **Paid for what you bought and still hold.** A wallet's payout is capped by the placeholder tokens it held when the
+  pool was withdrawn (`payableLedger` in [backend/src/ledger/ledger.ts](backend/src/ledger/ledger.ts)). Without that
+  cap, a wallet could buy, pass the tokens to a second wallet before the freeze, sell them there, and still be
+  refunded in full. Reduced wallets are flagged `moved_out`.
+- **One bad recipient cannot block a payout.** Refunds below the rent-exempt minimum (0.00089 SOL) and refunds to
+  program addresses are left out of the list and flagged (`refund_too_small`, `refund_unpayable`); the SOL stays in
+  the treasury.
+- **Every buy gets its own token account.** A frozen account cannot receive tokens, so the buy button creates a new
+  account (derived from the buyer's key and a random seed; only the buyer signs) for each buy.
 - **Buy/freeze race.** Accounts are frozen as soon as the watcher sees them (account subscription at `processed`
   plus a periodic full sweep). A buy and sell inside one transaction cannot be prevented without a custom program:
   such trades are netted in the ledger and flagged, and sandwich profit taken from a loose-slippage buyer is a real
@@ -175,6 +184,25 @@ These follow the SDKs and docs but have not been run:
 - Self-serve creation with a real wallet: `signTransaction` on the two partially signed transactions, and the relay and confirmation that follow.
 - pump.fun and its front ends accepting a metadata link and image served from this site rather than IPFS.
 - `signAndSendTransaction` with the buy transaction in real wallets.
+
+## Known open risks
+
+Found in review and not fixed, because the fix needs a custom program or a design decision:
+
+- **Someone else creates the pool first.** A throw's pool address is fixed by its token pair, and Meteora lets anyone
+  create it. Between the creator's token transaction and their pool transaction (seconds), another wallet could create
+  that pool with different settings. The throw then never passes `throwProblems` and is never listed; buyers are not
+  exposed, but the creator has paid for a token they cannot use.
+- **Someone else adds liquidity to a live pool.** The pool then holds more than the ledger expects, the settler's
+  comparison fails and the throw halts with nothing withdrawn. Nobody is paid wrongly, but every such throw needs a
+  person to resolve it. Anyone can do this to any throw for the cost of a small deposit.
+- **Buys through a router's own token account.** The ledger credits the owner of the account the placeholder went
+  into. If that is a router, the real buyer is not in the ledger. The holdings cap means the router is not paid either
+  once the tokens have moved on, so the SOL stays in the treasury for manual review.
+- **A refused pump.fun launch can cost lookup-table rent per try** (about 0.002 SOL). Tries are spaced out, up to five
+  minutes apart, and stop after `LAUNCH_GIVE_UP_MINUTES`.
+- **The settler's lease uses each process's own clock.** Two settlers whose clocks differ by more than 90 seconds
+  could both act; every send is still at most once, so this risks duplicated work, not duplicated payment.
 
 ## Rehearsal on mainnet
 

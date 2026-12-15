@@ -6,7 +6,7 @@ app and the status API from the same origin. Dokploy runs it as a Docker Swarm *
 | Dokploy service | What it is | Holds |
 |---|---|---|
 | **Application** `boomerang` | This repository, built from the `Dockerfile`. Traefik sends `useboomerang.fun` to it on port 3000. | No keys. It only reads the ledger and builds unsigned buy transactions. |
-| **Database** `boomerang-db` | PostgreSQL 17. Not needed while `DEMO_DATA=true`. | The ledger: throws, swaps, flags, reconciliations, payouts |
+| **Database** `boomerang-db` | PostgreSQL. Not needed while `DEMO_DATA=true`. | The ledger: throws, swaps, flags, reconciliations, payouts |
 | **Application** `boomerang-watcher` (one for all throws) | The same image with `ROLE=watcher`. No domain. Records buys, locks buyers' accounts, unlocks them after payout. | The freeze-authority key, which can only lock and unlock placeholder accounts |
 | **Application** `boomerang-settler` (one for all throws) | The same image with `ROLE=settler`. No domain. Finishes every throw by itself: withdraws, then launches and airdrops, or refunds. | The treasury wallet's private key |
 
@@ -71,10 +71,18 @@ while true; do curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://u
 
 ## Go live (real throws instead of the demo)
 
-1. **Database.** **Create Service → Database → PostgreSQL**, name `boomerang-db`, image `postgres:17`, a long password.
-   Copy its **Internal Connection URL** into the application's `DATABASE_URL`. Add a backup destination and schedule in
-   its **Backups** tab and test one restore: this database is the ledger refunds are paid from.
-2. Set `RPC_URL` to a paid mainnet RPC, `DEMO_DATA=false`, and the platform token variables if you have them. Redeploy.
+1. **Database.** **Create Service → Database → PostgreSQL**, name `boomerang-db`, with a generated password, then
+   **Deploy** it. Leave the external port empty: only the three applications need to reach it. Add a backup
+   destination and schedule in its **Backups** tab and test one restore: this database is the ledger refunds are paid
+   from.
+2. **Shared settings.** The site, the watcher and the settler must use the same database and the same RPC, so both
+   live once in the project: open **Project Environment** (top of the project page) and set
+   ```
+   DATABASE_URL=<the database's Internal Connection URL>
+   RPC_URL=<a paid mainnet RPC>
+   ```
+   Each application then refers to them as `DATABASE_URL=${{project.DATABASE_URL}}` and
+   `RPC_URL=${{project.RPC_URL}}` in its own Environment tab. A value left blank counts as not set.
 3. Create two new wallets used for nothing else, a **treasury** and a **freezer**. The treasury is a hot wallet: it
    owns every throw's liquidity and pays every refund and airdrop, so whoever holds its key holds the funds. Any
    wallet app can create them; you need each one's address and its exported private key. Fund the freezer with about
@@ -94,8 +102,9 @@ while true; do curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://u
    production until `DATABASE_URL` and `TREASURY_KEYPAIR` are set. Leave its Update Config at Dokploy's default
    (stop the old one, then start the new one) and Replicas at `1`; if two copies ever run, only the one holding the
    lease acts. While it is stopped nothing is lost: throws wait and it picks them up when it starts.
-6. **Launch page**: set `TREASURY_PUBKEY` and `FREEZER_PUBKEY` (addresses, not keys; the watcher's and the
-   settler's first log lines print them) on the site application and redeploy. Creators can then open throws at
+6. **Launch page**: on the site application set `TREASURY_PUBKEY` and `FREEZER_PUBKEY` (addresses, not keys; the
+   watcher's and the settler's first log lines print them), change `DEMO_DATA` to `false`, and redeploy. Do this
+   last: with `DEMO_DATA=false` the site refuses to start until it has a Postgres `DATABASE_URL`. Creators can then open throws at
    `/launch`. Each throw runs for `THROW_DURATION_MINUTES` (60); the settler then finishes it by itself (README,
    "When a throw ends"). Do not put `TREASURY_KEYPAIR` on the site application: the public server never needs it.
 7. **Keep an eye on it.** A throw marked `halted` on the site needs a person: the settler will not touch it again.

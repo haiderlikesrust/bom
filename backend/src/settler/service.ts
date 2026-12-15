@@ -4,13 +4,13 @@ import { SimulationFailed } from "../chain/send";
 import { lamportsToSol } from "../core/curve";
 import { big, type Db } from "../db/db";
 import {
-  abortLaunch, buildAirdropRun, buildRefundRun, buildSurplusRun, evaluateLaunch, finishIfDone, LaunchUnaffordable, markProposed, recordLaunch,
-  settleWithdrawal,
+  abortLaunch, buildAirdropRun, buildRefundRun, buildSurplusRun, evaluateLaunch, EXPIRY_MARGIN_MS, finishIfDone, LaunchUnaffordable, markProposed,
+  recordLaunch, settleWithdrawal,
 } from "../flows/flows";
-import { getLaunch, launchTotals, logTx, refsOf, setStatus, walletLedger } from "../ledger/ledger";
+import { getLaunch, launchTotals, logTx, payableLedger, raiseFlag, refsOf, saveHoldings, setStatus } from "../ledger/ledger";
 import { defaultTolerance, reconcile } from "../ledger/reconcile";
 import { PayoutHalted, runPayout } from "../payout/engine";
-import { getRun, liveRun, refundItems, type PayoutKind } from "../payout/manifest";
+import { getRun, liveRun, MIN_TRANSFER_LAMPORTS, refundItems, type PayoutKind } from "../payout/manifest";
 import type { Launch, SettleChain } from "./ports";
 
 export interface SettlerOpts {
@@ -55,6 +55,8 @@ export class Settler {
   private readonly now: () => number;
   private readonly log: (msg: string) => void;
   private readonly retryAt = new Map<string, { at: number; n: number }>();
+  /** Throws left alone until a time: a step that was refused is not tried again on every pass. */
+  private readonly restUntil = new Map<string, number>();
   private timers: NodeJS.Timeout[] = [];
   private busy = false;
   private leader = false;
@@ -110,9 +112,17 @@ export class Settler {
     if (l.treasury !== this.chain.treasury) return false;
     switch (l.status) {
       case "live": {
-        if (this.now() < new Date(l.deadline).getTime()) return false;
-        await this.chain.catchUp(l);
-        return (await evaluateLaunch(this.db, id, new Date(this.now()))) !== "live";
+        // Ending a throw cannot be undone, so it waits until every buy made before the deadline can be in the pool's
+        // history, and it only happens on a ledger that was read to the end.
+        if (this.now() < new Date(l.deadline).getTime() + EXPIRY_MARGIN_MS) return false;
+        if (!(await this.chain.catchUp(l))) return false;
+        const fate = await evaluateLaunch(this.db, id, new Date(this.now() - EXPIRY_MARGIN_MS), { poolPrincipal: () => this.chain.principal(l) });
+        if (fate !== "live") return true;
+        // The pool itself says the target was reached and the ledger does not: the ledger missed something. Read it all again.
+        await this.note(id, "ledger-behind", "the pool holds the target but the ledger does not show it yet; reading the pool's history again");
+        await this.chain.catchUp(l, undefined, true);
+        this.restUntil.set(id, this.now() + 30_000);
+        return (await evaluateLaunch(this.db, id, new Date(this.now() - EXPIRY_MARGIN_MS), { poolPrincipal: () => this.chain.principal(l) })) !== "live";
       }
       case "target_reached":
       case "expired":
@@ -132,19 +142,30 @@ export class Settler {
   private async withdraw(l: Launch): Promise<boolean> {
     let signature = await this.chain.landed(l, "withdrawTx");
     if (!signature) {
-      await this.chain.catchUp(l);
+      if (!(await this.chain.catchUp(l))) {
+        await this.note(l.id, "ledger", "reading the pool's transactions before withdrawing");
+        return false;
+      }
       const actual = await this.chain.withdrawable(l);
+      // One reading of the ledger for both the comparison and the record of it.
       const totals = await launchTotals(this.db, l.id);
       if (abs(actual - totals.expectedWithdrawLamports) > defaultTolerance(totals.swapCount)) {
         // Usually a buy that landed a moment ago and is not in the ledger yet. Only a lasting difference is a real one.
         const n = await this.note(l.id, "pool-differs",
           `the pool holds ${lamportsToSol(actual, 9)} SOL for the treasury and the ledger expects ${lamportsToSol(totals.expectedWithdrawLamports, 9)}; checking again`);
-        if (this.now() - n.since < this.opts.graceMs) return false;
-        await reconcile(this.db, l.id, "pre_withdrawal", actual); // records the difference and halts the throw
-        this.log(`${l.id}: HALTED. The pool and the ledger still differ; nothing was withdrawn`);
+        const giveUp = this.now() - n.since >= this.opts.graceMs;
+        // A transaction the first reading was never shown stays missing however often the newest ones are read: go
+        // through the pool's whole history again, once early on and once more before giving up.
+        if (n.tries === 2 || giveUp) await this.chain.catchUp(l, undefined, true);
+        if (!giveUp) return false;
+        const again = await launchTotals(this.db, l.id);
+        if (abs(actual - again.expectedWithdrawLamports) > defaultTolerance(again.swapCount)) {
+          await reconcile(this.db, l.id, "pre_withdrawal", actual, { totals: again }); // records the difference and halts the throw
+          this.log(`${l.id}: HALTED. The pool and the ledger still differ; nothing was withdrawn`);
+        }
         return false;
       }
-      if (!(await reconcile(this.db, l.id, "pre_withdrawal", actual)).ok) return false;
+      if (!(await reconcile(this.db, l.id, "pre_withdrawal", actual, { totals })).ok) return false;
       signature = await this.chain.withdraw(l);
     }
     // Buys can land right up to the withdrawal. The ledger must hold all of them before the two are compared.
@@ -152,6 +173,8 @@ export class Settler {
       await this.note(l.id, "ledger", "withdrawn; reading the pool's last transactions before reconciling");
       return false;
     }
+    // With the pool empty nothing can be sold any more. What each wallet holds now is what it is paid for.
+    if (!refsOf(await getLaunch(this.db, l.id)).heldAt) await saveHoldings(this.db, l.id, await this.chain.holdings(l));
     const lamports = await this.chain.withdrawn(l, signature);
     const rec = await settleWithdrawal(this.db, l.id, lamports, signature);
     this.log(rec.ok
@@ -172,13 +195,21 @@ export class Settler {
         return false;
       }
     }
-    if (refundItems(await walletLedger(this.db, l.id)).length === 0) {
+    const owed = refundItems(await payableLedger(this.db, l.id), MIN_TRANSFER_LAMPORTS);
+    // An address that cannot receive SOL would fail the transaction it shares with other buyers, every time.
+    const blocked = await this.chain.unpayable(owed.map((i) => i.wallet));
+    for (const it of owed.filter((i) => blocked.has(i.wallet))) {
+      await raiseFlag(this.db, l.id, "refund_unpayable", it.wallet, null, {
+        lamports: it.amount.toString(), note: "this address is a program and cannot be sent SOL; its refund is held in the treasury",
+      });
+    }
+    if (owed.length - blocked.size <= 0) {
       await setStatus(this.db, l.id, ["expired"], "refunded");
       await logTx(this.db, l.id, "payout_refund", "confirmed", null, { note: "nobody is owed a refund" });
       this.log(`${l.id}: ended with nobody to refund`);
       return true;
     }
-    const run = await buildRefundRun(this.db, l.id, this.opts.refundChunkSize);
+    const run = await buildRefundRun(this.db, l.id, this.opts.refundChunkSize, blocked);
     this.log(`${l.id}: refunding ${run.itemCount} wallet(s), ${lamportsToSol(run.totalAmount, 9)} SOL`);
     return true;
   }
@@ -190,13 +221,21 @@ export class Settler {
         signature = await this.chain.launch(l);
       } catch (e) {
         if (e instanceof LaunchUnaffordable) {
-          // Read three times before acting on it: refunding a throw that reached its target cannot be undone.
+          // Read three times, a while apart, before acting on it: refunding a throw that reached its target cannot be undone.
           const n = await this.note(l.id, "launch-unaffordable", firstLine(e));
-          return n.tries >= 3 ? this.abort(l, "pump.fun's price for the curve rose above what this throw raised") : false;
+          if (n.tries >= 3) return this.abort(l, "pump.fun's price for the curve rose above what this throw raised");
+          this.restUntil.set(l.id, this.now() + 20_000);
+          return false;
         }
-        if (e instanceof SimulationFailed || /failed on chain/.test(String((e as Error).message))) {
+        // A node that does not know the blockhash yet says nothing about pump.fun: that is an ordinary error, retried.
+        const refused = (e instanceof SimulationFailed && !/BlockhashNotFound/i.test(JSON.stringify(e.err) ?? ""))
+          || /failed on chain/.test(String((e as Error).message));
+        if (refused) {
           const n = await this.note(l.id, "launch-refused", `pump.fun refused the launch; trying again (${firstLine(e)})`);
-          return n.tries >= 5 && this.now() - n.since >= this.opts.giveUpMs ? this.abort(l, "the pump.fun launch could not be completed") : false;
+          if (n.tries >= 5 && this.now() - n.since >= this.opts.giveUpMs) return this.abort(l, "the pump.fun launch could not be completed");
+          // Each try can cost the treasury rent for a lookup table, so they are spaced out: 20 s, 40 s, ... up to 5 minutes.
+          this.restUntil.set(l.id, this.now() + Math.min(300_000, 10_000 * 2 ** Math.min(n.tries, 5)));
+          return false;
         }
         throw e;
       }
@@ -210,7 +249,7 @@ export class Settler {
   /** Gives up on the pump.fun launch and refunds every buyer instead. Never once a launch could still land. */
   private async abort(l: Launch, reason: string): Promise<boolean> {
     if (await this.chain.landed(l, "launchTx")) return true; // it went through after all: the next step records it
-    const r = await abortLaunch(this.db, l.id, reason);
+    const r = await abortLaunch(this.db, l.id, reason, { launchCannotLand: true });
     this.log(`${l.id}: not launching (${reason}); ${r.refundsFunded === false ? "HALTED, the refunds are not fully funded" : "refunding every buyer"}`);
     return r.refundsFunded !== false;
   }
@@ -257,7 +296,9 @@ export class Settler {
       else if (cost <= 0n || left > withdrawn / 10n) surplus = { lamports: left.toString(), skipped: "the leftover does not add up; not paid" };
       else {
         try {
-          surplus = { lamports: left.toString(), runId: (await buildSurplusRun(this.db, l.id, left, this.opts.refundChunkSize, SURPLUS_MIN_SHARE)).id };
+          const wallets = (await payableLedger(this.db, l.id)).filter((r) => r.netTokens > 0n).map((r) => r.wallet);
+          const blocked = await this.chain.unpayable(wallets);
+          surplus = { lamports: left.toString(), runId: (await buildSurplusRun(this.db, l.id, left, this.opts.refundChunkSize, SURPLUS_MIN_SHARE, blocked)).id };
         } catch (e) {
           if (!/nothing to pay out/.test(String((e as Error).message))) throw e;
           surplus = { lamports: left.toString(), skipped: "every share is too small to send" };
@@ -313,7 +354,7 @@ export class Settler {
          ORDER BY deadline`,
         [this.opts.cluster, this.chain.treasury, this.now(), IN_PROGRESS]);
       for (const { id } of r.rows) {
-        if ((this.retryAt.get(id)?.at ?? 0) > this.now()) continue;
+        if ((this.retryAt.get(id)?.at ?? 0) > this.now() || (this.restUntil.get(id) ?? 0) > this.now()) continue;
         await this.advance(id);
       }
     } finally {

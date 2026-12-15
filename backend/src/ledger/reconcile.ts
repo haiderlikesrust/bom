@@ -1,5 +1,5 @@
 import { big, type Db } from "../db/db";
-import { halt, launchTotals, refundLiabilities, walletLedger } from "./ledger";
+import { halt, launchTotals, payableLedger, refundLiabilities, type LaunchTotals } from "./ledger";
 
 export interface ReconcileResult {
   id: number;
@@ -33,9 +33,10 @@ export function defaultTolerance(swapCount: number): bigint {
  */
 export async function reconcile(
   db: Db, launchId: string, kind: "pre_withdrawal" | "withdrawal", actualLamports: bigint,
-  opts: { toleranceLamports?: bigint; checkRefundFunding?: boolean } = {},
+  opts: { toleranceLamports?: bigint; checkRefundFunding?: boolean; totals?: LaunchTotals } = {},
 ): Promise<ReconcileResult> {
-  const totals = await launchTotals(db, launchId);
+  // `totals` lets a caller reconcile against the same reading of the ledger it just compared with the pool.
+  const totals = opts.totals ?? (await launchTotals(db, launchId));
   const tolerance = opts.toleranceLamports ?? defaultTolerance(totals.swapCount);
   const expected = totals.expectedWithdrawLamports;
   const diff = actualLamports - expected;
@@ -52,7 +53,7 @@ export async function reconcile(
     lpFees: totals.lpFeesLamports.toString(), swapCount: totals.swapCount,
   };
   if (ok && opts.checkRefundFunding) {
-    const rows = await walletLedger(db, launchId);
+    const rows = await payableLedger(db, launchId);
     const owed = refundLiabilities(rows);
     const l = await db.query<{ reserve: string }>(`SELECT reserve_lamports::text AS reserve FROM launches WHERE id=$1`, [launchId]);
     const reserve = big(l.rows[0]?.reserve);

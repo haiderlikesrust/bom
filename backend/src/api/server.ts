@@ -7,7 +7,7 @@ import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { buildBuyInstructions } from "../chain/meteora";
 import type { Config } from "../core/config";
 import { big, type Db } from "../db/db";
-import { getLaunch, launchTotals, walletLedger } from "../ledger/ledger";
+import { getLaunch, launchTotals, walletLedger, refsOf } from "../ledger/ledger";
 import { exploreThrows, parseExploreQuery, siteStats } from "./explore";
 import { parseThrowInput } from "../throws/input";
 import { launchSetup, nextThrowStep, prepareThrow, submitThrow, throwTerms } from "../throws/service";
@@ -81,9 +81,11 @@ export async function buildServer(db: Db, cfg: Config, conn?: Connection): Promi
   await app.register(cors, { origin: true });
 
   app.setErrorHandler((err, _req, reply) => {
-    const e = err as Error;
+    const e = err as Error & { code?: unknown };
     const notFound = /not found/i.test(e.message);
-    void reply.status(notFound ? 404 : 400).send({ error: e.message });
+    // `code` is only ever one of this server's own (draft_gone); anything else stays out of the response.
+    const code = e.code === "draft_gone" ? e.code : undefined;
+    void reply.status(notFound ? 404 : 400).send({ error: e.message, code });
   });
 
   /** Docker's health check: the server is up and the database answers. Public, no secrets. */
@@ -146,7 +148,8 @@ export async function buildServer(db: Db, cfg: Config, conn?: Connection): Promi
   });
 
   /** Picks a half-finished throw up again: what is left to sign, if anything. */
-  app.post<{ Params: { id: string } }>("/api/throws/:id/next", async (req) => nextThrowStep(db, chain(), cfg, req.params.id));
+  app.post<{ Params: { id: string }; Body: { token?: unknown } }>("/api/throws/:id/next", async (req) =>
+    nextThrowStep(db, chain(), cfg, req.params.id, typeof req.body?.token === "string" ? req.body.token : undefined));
 
   /** A coin image, straight from our database. Its id is a hash of its bytes, so it never changes. */
   app.get<{ Params: { id: string } }>("/api/images/:id", async (req, reply) => {
@@ -176,7 +179,7 @@ export async function buildServer(db: Db, cfg: Config, conn?: Connection): Promi
   });
 
   app.get("/api/launches", async () => {
-    const r = await db.query<{ id: string }>(`SELECT id FROM launches WHERE status <> 'draft' ORDER BY created_at DESC`);
+    const r = await db.query<{ id: string }>(`SELECT id FROM launches WHERE status <> 'draft' ORDER BY created_at DESC LIMIT 200`);
     return Promise.all(r.rows.map((x) => summary(db, x.id)));
   });
 
@@ -222,7 +225,8 @@ export async function buildServer(db: Db, cfg: Config, conn?: Connection): Promi
   });
 
   app.get<{ Params: { id: string }; Querystring: { limit?: string } }>("/api/launches/:id/swaps", async (req) => {
-    const limit = Math.min(Math.max(Number(req.query.limit ?? 200), 1), 1000);
+    const asked = Math.floor(Number(req.query.limit ?? 200));
+    const limit = Number.isFinite(asked) ? Math.min(Math.max(asked, 1), 1000) : 200;
     const r = await db.query<Record<string, any>>(
       `SELECT signature, event_index, slot, block_time, wallet, direction, sol_lamports::text AS sol, token_amount::text AS tokens
        FROM swaps WHERE launch_id=$1 ORDER BY slot DESC, id DESC LIMIT $2`, [req.params.id, limit]);
@@ -244,6 +248,8 @@ export async function buildServer(db: Db, cfg: Config, conn?: Connection): Promi
   app.get<{ Params: { id: string } }>("/api/launches/:id/metadata.json", async (req) => {
     const l = await getLaunch(db, req.params.id);
     const deadline = new Date(l.deadline).toISOString();
+    // Wallets may read this before the throw is listed: its pool address is already decided by then.
+    const pool = l.pool ?? refsOf(l).create?.pool ?? "not created yet";
     return {
       name: `LOCKED THROW - ${l.symbol}`.slice(0, 32),
       symbol: `${l.symbol}-LOCK`.slice(0, 10),
@@ -251,12 +257,12 @@ export async function buildServer(db: Db, cfg: Config, conn?: Connection): Promi
         `Locked placeholder for the ${l.name} throw (a refund-if-not-bonded launch round). NOT the real coin and NOT tradable: accounts are frozen after purchase. ` +
         `Refund if not bonded: if the throw does not reach its target by ${deadline}, every buyer is refunded exactly the SOL they paid. ` +
         `If it does, the real coin launches on pump.fun and is airdropped pro rata to holders of this placeholder. ` +
-        `Pool: ${l.pool}. Treasury wallet (holds the funds after the throw ends): ${l.treasury ?? l.vault}. Status: ${cfg.PUBLIC_BASE_URL}/launch/${l.id}`,
+        `Pool: ${pool}. Treasury wallet (holds the funds after the throw ends): ${l.treasury ?? l.vault}. Status: ${cfg.PUBLIC_BASE_URL}/launch/${l.id}`,
       external_url: `${cfg.PUBLIC_BASE_URL}/launch/${l.id}`,
       attributes: [
         { trait_type: "Type", value: "Locked throw, refund if not bonded" },
         { trait_type: "Deadline", value: deadline },
-        { trait_type: "Pool", value: l.pool },
+        { trait_type: "Pool", value: pool },
         { trait_type: "Treasury", value: l.treasury ?? l.vault },
       ],
     };

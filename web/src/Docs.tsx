@@ -82,7 +82,7 @@ export function Docs() {
           <h3>What you need</h3>
           <ul>
             <li>A Solana wallet <strong>you control</strong> (Phantom, Solflare, Backpack). Refunds and airdrops go to the wallet that bought. Do not buy from an exchange account or any address you cannot receive SOL and tokens on.</li>
-            <li>The SOL you want to put in, plus a little for the network fee and about 0.002 SOL of rent for the token account that holds your placeholder.</li>
+            <li>The SOL you want to put in, plus a little for the network fee and about 0.002 SOL of rent for the token account that holds your placeholder. Every buy uses a new token account, because the one from your last buy is locked, so buying twice costs that rent twice. You get it back when you close the accounts after the throw.</li>
           </ul>
           <h3>Price</h3>
           <p>
@@ -102,7 +102,10 @@ export function Docs() {
           <p>
             The pool is a normal Meteora pool, so it can be reached directly or through an aggregator. Those buys are recorded the
             same way, against the wallet that owns the token account receiving the placeholder. If a route makes the buyer unclear,
-            the buy is flagged on the launch page. It is still paid like every other buy, to the wallet that owns that token account.
+            the buy is flagged on the launch page. A buy is paid to the wallet that owns the token account the placeholder went
+            into, and only for the placeholder that wallet still holds when the throw ends. If a route passes your tokens
+            through an account that is not yours, the ledger cannot tell the buy was yours: buy from this site, or directly
+            with your own wallet.
           </p>
         </section>
 
@@ -116,7 +119,7 @@ export function Docs() {
           <ul>
             <li>Locked tokens cannot be sold, transferred or burned. This is expected. Your wallet may show them as frozen.</li>
             <li>The placeholder's name says what it is: <code>LOCKED THROW</code>, with the deadline and addresses in its metadata.</li>
-            <li>Your claim is tied to <strong>the wallet that bought</strong>, as recorded in the ledger, not to whoever holds the placeholder.</li>
+            <li>Your claim is tied to <strong>the wallet that bought</strong>, as recorded in the ledger, and to the placeholder that wallet still holds when the pool is emptied. Holding placeholder you did not buy from the pool earns nothing, and neither does placeholder you bought and no longer hold: if you manage to move it out before the lock lands, you are paid only for what stayed.</li>
             <li>After the pool has been emptied the accounts are unlocked. The placeholder is worthless by then; you can burn it and close the account to get the rent back.</li>
           </ul>
           <p>
@@ -131,7 +134,8 @@ export function Docs() {
             <li>The treasury wallet withdraws the SOL from the pool and the amount is reconciled against the ledger.</li>
             <li>The treasury creates the real coin on pump.fun and buys the entire bonding curve in a <strong>single transaction</strong>. The treasury is both the creator and the buyer, so there is no gap for anyone to get in first. If the price is not exactly as expected, the transaction fails and nothing is spent.</li>
             <li>With the curve complete, the coin graduates to PumpSwap under pump.fun's normal rules.</li>
-            <li>The coins bought are airdropped to buyers, pro rata to the placeholder tokens each wallet bought. Rounding is settled to the last unit, so the amounts add up exactly to what the treasury bought.</li>
+            <li>The coins bought are airdropped to buyers, pro rata to the placeholder tokens each wallet bought and still holds. Rounding is settled to the last unit, so the amounts add up exactly to what the treasury bought.</li>
+            <li>Sending the coin opens a coin account for each wallet, about 0.002 SOL each, paid from this throw's own money: what it raised and its bond, less what the curve cost. With the standard settings that covers roughly 300 wallets. If a throw has more buyers than it can pay accounts for, the largest shares are sent and the smallest are held in the treasury, each recorded against its wallet on the launch page, until the operator sends them by hand.</li>
             <li>Any SOL left over from the raise, after the launch and the airdrop transactions are paid for, is returned to buyers pro rata to SOL paid. A share under 0.001 SOL is not sent, and nothing is sent if less than 0.02 SOL is left in total.</li>
           </ol>
           <p>
@@ -159,10 +163,10 @@ export function Docs() {
         <section id="refund">
           <h2>If the target is missed</h2>
           <ol>
-            <li>At the deadline the launch is marked expired and buying through this site closes.</li>
+            <li>About 20 seconds after the deadline, once every buy made before it has been read from the chain, the launch is marked expired. Buying through this site closes at the deadline.</li>
             <li>The treasury wallet withdraws all SOL from the pool.</li>
             <li>The withdrawal is reconciled against the ledger, and the SOL withdrawn plus the throw's reserve must cover every refund in full. Otherwise it halts.</li>
-            <li>A refund list is built from the ledger: each wallet, and exactly the SOL it paid. The list is fingerprinted, and only that exact list is paid.</li>
+            <li>A refund list is built from the ledger: each wallet, and exactly the SOL it paid. The list is fingerprinted, and only that exact list is paid. A refund under 0.0009 SOL is not sent, because the network cannot always deliver an amount that small; it is recorded on the launch page instead.</li>
             <li>Refunds are sent in batches. Each batch can execute only once, so a crash or a retry can never pay anyone twice or skip anyone.</li>
           </ol>
           <p>

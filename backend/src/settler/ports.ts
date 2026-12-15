@@ -16,11 +16,18 @@ export interface SettleChain {
   readonly treasury: string;
   /**
    * Reads new pool transactions into the ledger. True once the ledger holds
-   * every pool transaction up to and including `through`.
+   * every pool transaction the node lists, and, when `through` is given, every
+   * one up to and including it. `rescan` reads the pool's whole history again.
    */
-  catchUp(l: Launch, through?: string): Promise<boolean>;
+  catchUp(l: Launch, through?: string, rescan?: boolean): Promise<boolean>;
   /** SOL the treasury's position would return right now. */
   withdrawable(l: Launch): Promise<bigint>;
+  /** SOL buyers have put into the pool, fees excluded, read from the pool itself. */
+  principal(l: Launch): Promise<bigint>;
+  /** Placeholder tokens every wallet holds right now. */
+  holdings(l: Launch): Promise<Map<string, bigint>>;
+  /** Which of these addresses cannot be sent SOL (programs). One in a payout would fail everyone paid with it. */
+  unpayable(wallets: string[]): Promise<Set<string>>;
   /**
    * The signature of an earlier withdrawal or launch that landed, or null when
    * there was none or it provably never will. Throws AttemptInFlight while one

@@ -32,8 +32,9 @@ export function parseExploreQuery(raw: Record<string, unknown>): ExploreQuery {
   const sort = String(raw.sort ?? "");
   return {
     q: String(raw.q ?? "").trim().replace(/^\$/, "").slice(0, 64),
-    group: group in GROUPS ? (group as Group) : null,
-    sort: sort in SORTS ? (sort as Sort) : "newest",
+    // Own keys only: "toString" or "constructor" are not groups.
+    group: Object.hasOwn(GROUPS, group) ? (group as Group) : null,
+    sort: Object.hasOwn(SORTS, sort) ? (sort as Sort) : "newest",
     offset: int(raw.offset, 0, 0, 100_000),
     limit: int(raw.limit, 24, 1, 240),
   };

@@ -1,4 +1,4 @@
-import { big, type Queryable } from "../db/db";
+import { big, type Db, type Queryable } from "../db/db";
 
 export type LaunchStatus =
   | "draft" | "live" | "target_reached" | "expired" | "withdrawn"
@@ -140,6 +140,59 @@ export async function launchTotals(q: Queryable, launchId: string): Promise<Laun
     expectedWithdrawLamports: expectedWithdraw,
     tokensOutstanding: big(x.tbought) - big(x.tsold),
   };
+}
+
+/**
+ * Records the placeholder tokens each wallet held once the pool was withdrawn.
+ * The first snapshot stands, so running this again after a crash changes
+ * nothing. Returns false when one was already there.
+ */
+export async function saveHoldings(db: Db, launchId: string, held: Map<string, bigint>): Promise<boolean> {
+  return db.tx(async (q) => {
+    const marked = await q.query(
+      `UPDATE launches SET refs = refs || $2::jsonb, updated_at=now() WHERE id=$1 AND refs->'heldAt' IS NULL RETURNING id`,
+      [launchId, JSON.stringify({ heldAt: new Date().toISOString() })]);
+    if (!marked.rows.length) return false;
+    const wallets = [...held.keys()].filter((w) => held.get(w)! > 0n);
+    for (let i = 0; i < wallets.length; i += 500) {
+      const part = wallets.slice(i, i + 500);
+      await q.query(
+        `INSERT INTO holdings (launch_id, wallet, tokens) SELECT $1, x.w, x.t::numeric FROM unnest($2::text[], $3::text[]) AS x(w, t)
+         ON CONFLICT (launch_id, wallet) DO UPDATE SET tokens = EXCLUDED.tokens`,
+        [launchId, part, part.map((w) => held.get(w)!.toString())]);
+    }
+    return true;
+  });
+}
+
+export interface PayableLedger extends WalletLedger {
+  /** Tokens the ledger says this wallet bought but that it no longer held when the pool was withdrawn. */
+  movedTokens: bigint;
+}
+
+/**
+ * The ledger as payouts read it. Buying is not enough to be paid: a wallet is
+ * paid for the placeholder tokens it bought AND still held when the pool was
+ * withdrawn. Tokens that left the wallet before its account was locked (sold
+ * from another wallet, sent to someone, deposited as liquidity) count for
+ * nothing, so nobody can be paid for tokens that went back into the pool.
+ * A wallet that kept part of what it bought is paid that part of what it paid.
+ * Before a snapshot exists this is the swap ledger unchanged.
+ */
+export async function payableLedger(q: Queryable, launchId: string): Promise<PayableLedger[]> {
+  const rows = await walletLedger(q, launchId);
+  const l = await q.query<{ held: string | null }>(`SELECT refs->>'heldAt' AS held FROM launches WHERE id=$1`, [launchId]);
+  if (!l.rows[0]?.held) return rows.map((r) => ({ ...r, movedTokens: 0n }));
+  const h = await q.query<{ wallet: string; tokens: string }>(`SELECT wallet, tokens::text AS tokens FROM holdings WHERE launch_id=$1`, [launchId]);
+  const held = new Map(h.rows.map((x) => [x.wallet, big(x.tokens)]));
+  return rows.map((r) => {
+    const have = held.get(r.wallet) ?? 0n;
+    if (r.netTokens <= 0n || have >= r.netTokens) return { ...r, movedTokens: 0n };
+    return {
+      ...r, netTokens: have, movedTokens: r.netTokens - have,
+      netLamports: r.netLamports > 0n ? (r.netLamports * have) / r.netTokens : r.netLamports,
+    };
+  });
 }
 
 /** Sum of what every wallet is owed on a refund: positive net positions only. */
