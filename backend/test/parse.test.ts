@@ -2,7 +2,7 @@ import { CP_AMM_PROGRAM_ID, cpAmmCoder, CpAmmIdl } from "@meteora-ag/cp-amm-sdk"
 import { Keypair, PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
 import { describe, expect, it } from "vitest";
-import { decodeSwapEvent, EVENT_IX_TAG, parseSwaps, type FlatTx } from "../src/watcher/parse";
+import { decodeSwapEvent, EVENT_IX_TAG, parseOutsideLiquidity, parseSwaps, type FlatTx } from "../src/watcher/parse";
 
 const key = () => Keypair.generate().publicKey.toBase58();
 const PROGRAM = CP_AMM_PROGRAM_ID.toBase58();
@@ -118,5 +118,28 @@ describe("parseSwaps", () => {
       instructions: [swapIx(), eventIx(eventData({ pool: POOL, buy: true, included: 100n, excluded: 99n, out: 10n, lp: 1n, protocol: 0n }))],
     }), POOL, MINT);
     expect(swaps[0]).toMatchObject({ wallet: "swapPayer", attributed: false });
+  });
+});
+
+describe("liquidity added by someone other than the treasury", () => {
+  const program = CP_AMM_PROGRAM_ID.toBase58();
+  const k = () => Keypair.generate().publicKey;
+  const LIQ = Buffer.from((CpAmmIdl.events as { name: string; discriminator: number[] }[]).find((e) => e.name === "EvtLiquidityChange")!.discriminator);
+  const change = (pool: PublicKey, position: PublicKey, owner: PublicKey) =>
+    ({ programId: program, accounts: [], data: Buffer.concat([EVENT_IX_TAG, LIQ, pool.toBuffer(), position.toBuffer(), owner.toBuffer(), Buffer.alloc(81)]) });
+  const flat = (instructions: FlatTx["instructions"], failed = false): FlatTx =>
+    ({ signature: "sig", slot: 1, blockTime: 1, failed, feePayer: k().toBase58(), accountKeys: [], instructions, tokenOwners: new Map() });
+
+  it("reports another position in this pool with its owner, and ignores the treasury's own", () => {
+    const pool = k(), ours = k(), theirs = k(), owner = k();
+    const tx = flat([change(pool, ours, k()), change(pool, theirs, owner), change(k(), k(), k())]);
+    expect(parseOutsideLiquidity(tx, pool.toBase58(), ours.toBase58())).toEqual([{ position: theirs.toBase58(), owner: owner.toBase58() }]);
+  });
+
+  it("ignores a transaction that failed, and events from any other program", () => {
+    const pool = k(), ours = k();
+    expect(parseOutsideLiquidity(flat([change(pool, k(), k())], true), pool.toBase58(), ours.toBase58())).toEqual([]);
+    const other = { ...change(pool, k(), k()), programId: k().toBase58() };
+    expect(parseOutsideLiquidity(flat([other]), pool.toBase58(), ours.toBase58())).toEqual([]);
   });
 });

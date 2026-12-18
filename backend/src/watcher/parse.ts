@@ -154,3 +154,29 @@ export function parseSwaps(tx: FlatTx, pool: string, placeholderMint: string): P
   }
   return out;
 }
+
+const EVT_LIQUIDITY_CHANGE = Buffer.from(
+  (CpAmmIdl.events as { name: string; discriminator: number[] }[]).find((e) => e.name === "EvtLiquidityChange")!.discriminator,
+);
+
+/**
+ * Liquidity added to or removed from `pool` through any position other than
+ * `ourPosition`, read from the pool program's own events. The treasury is
+ * meant to be a throw's only liquidity provider: anyone else in the pool takes
+ * a share of every later buy.
+ */
+export function parseOutsideLiquidity(tx: FlatTx, pool: string, ourPosition: string): { position: string; owner: string }[] {
+  if (tx.failed) return [];
+  const program = CP_AMM_PROGRAM_ID.toBase58();
+  const out: { position: string; owner: string }[] = [];
+  for (const ix of tx.instructions) {
+    if (ix.programId !== program || ix.data.length < 16 + 96) continue;
+    if (!ix.data.subarray(0, 8).equals(EVENT_IX_TAG) || !ix.data.subarray(8, 16).equals(EVT_LIQUIDITY_CHANGE)) continue;
+    const body = ix.data.subarray(16);
+    if (new PublicKey(body.subarray(0, 32)).toBase58() !== pool) continue;
+    const position = new PublicKey(body.subarray(32, 64)).toBase58();
+    if (position === ourPosition) continue;
+    out.push({ position, owner: new PublicKey(body.subarray(64, 96)).toBase58() });
+  }
+  return out;
+}

@@ -30,10 +30,17 @@ export function defaultTolerance(swapCount: number): bigint {
  *      the swap ledger (buys - sells - Meteora protocol/referral fees);
  *   2. for refunds, withdrawn + operator reserve covers every wallet's refund.
  * A failure halts the launch.
+ *
+ * `knownShortfall` is for a throw whose pool is proven to have held someone
+ * else's liquidity. That person took a share of later buys, so the treasury
+ * withdraws less than the ledger says was paid. The ledger is still right
+ * about what each buyer paid, so the throw may go on to refund, but only when
+ * what was withdrawn plus the reserve covers every refund in full. Receiving
+ * MORE than the ledger expects is never excused: that means missing swaps.
  */
 export async function reconcile(
   db: Db, launchId: string, kind: "pre_withdrawal" | "withdrawal", actualLamports: bigint,
-  opts: { toleranceLamports?: bigint; checkRefundFunding?: boolean; totals?: LaunchTotals } = {},
+  opts: { toleranceLamports?: bigint; checkRefundFunding?: boolean; totals?: LaunchTotals; knownShortfall?: boolean } = {},
 ): Promise<ReconcileResult> {
   // `totals` lets a caller reconcile against the same reading of the ledger it just compared with the pool.
   const totals = opts.totals ?? (await launchTotals(db, launchId));
@@ -52,7 +59,9 @@ export async function reconcile(
     protocolFees: totals.protocolFeesLamports.toString(), referralFees: totals.referralFeesLamports.toString(),
     lpFees: totals.lpFeesLamports.toString(), swapCount: totals.swapCount,
   };
-  if (ok && opts.checkRefundFunding) {
+  const excused = !ok && diff < 0n && !!opts.knownShortfall && !!opts.checkRefundFunding;
+  if (excused) detail.outsideLiquidityShortfall = (-diff).toString();
+  if ((ok || excused) && opts.checkRefundFunding) {
     const rows = await payableLedger(db, launchId);
     const owed = refundLiabilities(rows);
     const l = await db.query<{ reserve: string }>(`SELECT reserve_lamports::text AS reserve FROM launches WHERE id=$1`, [launchId]);
@@ -62,6 +71,10 @@ export async function reconcile(
     if (actualLamports + reserve < owed) {
       ok = false;
       reason = `refund liabilities ${owed} exceed withdrawn ${actualLamports} + reserve ${reserve}`;
+    } else if (excused) {
+      ok = true;
+      detail.note = reason;
+      reason = undefined;
     }
   }
   if (reason) detail.reason = reason;

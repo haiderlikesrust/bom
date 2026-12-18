@@ -190,12 +190,22 @@ These follow the SDKs and docs but have not been run:
 Found in review and not fixed, because the fix needs a custom program or a design decision:
 
 - **Someone else creates the pool first.** A throw's pool address is fixed by its token pair, and Meteora lets anyone
-  create it. Between the creator's token transaction and their pool transaction (seconds), another wallet could create
-  that pool with different settings. The throw then never passes `throwProblems` and is never listed; buyers are not
-  exposed, but the creator has paid for a token they cannot use.
-- **Someone else adds liquidity to a live pool.** The pool then holds more than the ledger expects, the settler's
-  comparison fails and the throw halts with nothing withdrawn. Nobody is paid wrongly, but every such throw needs a
-  person to resolve it. Anyone can do this to any throw for the cost of a small deposit.
+  create it once the token exists. Token and pool do not fit in one transaction (1,274 bytes at the least, against a
+  1,232 byte limit), so they stay two. The creator now approves both before either is sent and the server sends them
+  back to back: the pool transaction goes out as soon as the token one is processed. The gap is about one block instead
+  of however long a second wallet approval takes. It is not closed: a bot that lands a pool in that block still wins,
+  the throw is then never listed, and the creator has paid for a token they cannot use. Closing it fully needs a
+  lookup table or a bundle.
+- **Someone else adds liquidity to a live pool.** They take a share of every buy made while they are in the pool, so
+  the treasury withdraws less than buyers paid. This cannot be prevented on a Meteora pool. The watcher compares the
+  pool's liquidity with the treasury's position every few seconds and reads liquidity changes out of the pool's
+  history; on a difference it closes the throw (`closeForOutsideLiquidity`), the buy endpoint refuses, and the
+  settler withdraws at once instead of waiting. Refunds are then paid in full only if what was withdrawn plus the
+  reserve covers them; otherwise the throw halts with the SOL in the treasury. Receiving more than the ledger expects
+  is never excused. What remains: buys landing in the seconds before it is caught lose a share to the outsider, and
+  anyone can end any throw early this way. Meteora's Presale Vault program has neither problem (deposits sit in a
+  vault with no liquidity providers, and buyers withdraw their own refund when the minimum is missed), but it is in
+  beta and would replace the pool, the freeze and the swap ledger.
 - **Buys through a router's own token account.** The ledger credits the owner of the account the placeholder went
   into. If that is a router, the real buyer is not in the ledger. The holdings cap means the router is not paid either
   once the tokens have moved on, so the SOL stays in the treasury for manual review.

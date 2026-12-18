@@ -37,7 +37,9 @@ function steps(l: Launch): Step[] {
   if (refundPath) {
     return [
       { t: "Throw open", d: `${l.buyers} wallets bought in`, state: "done", icon: "check" },
-      l.abortedReason
+      l.closedEarlyReason
+        ? { t: "Closed early, switched to refunds", d: l.closedEarlyReason, state: st(1), icon: "alert" }
+        : l.abortedReason
         ? { t: "Launch aborted, switched to refunds", d: l.abortedReason, state: st(1), icon: "alert" }
         : { t: "Deadline passed below target", d: `${sol(l.raisedLamports)} of ${sol(l.targetLamports)} SOL raised`, state: st(1), icon: "clock" },
       { t: "Liquidity withdrawn to the treasury and reconciled", d: l.withdrawnLamports ? `${sol(l.withdrawnLamports, 4)} SOL withdrawn, checked against the ledger` : "Starts automatically after the throw ends", state: l.withdrawnLamports ? "done" : at >= 1 ? "now" : "todo", icon: "shield" },

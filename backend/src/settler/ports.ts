@@ -24,6 +24,8 @@ export interface SettleChain {
   withdrawable(l: Launch): Promise<bigint>;
   /** SOL buyers have put into the pool, fees excluded, read from the pool itself. */
   principal(l: Launch): Promise<bigint>;
+  /** True when the pool holds liquidity that is not the treasury's position. */
+  outsideLiquidity(l: Launch): Promise<boolean>;
   /** Placeholder tokens every wallet holds right now. */
   holdings(l: Launch): Promise<Map<string, bigint>>;
   /** Which of these addresses cannot be sent SOL (programs). One in a payout would fail everyone paid with it. */

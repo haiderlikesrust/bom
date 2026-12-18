@@ -210,21 +210,44 @@ function simulationError(err: unknown, logs: string[]): Error {
   return new Error(`The network would reject this transaction, so it was not sent: ${last}`);
 }
 
+/** Resolves as soon as the network has processed a transaction, without waiting for it to be confirmed. */
+async function processed(conn: Connection, signature: string, lastValidBlockHeight: number): Promise<void> {
+  for (let i = 0; ; i++) {
+    const st = (await conn.getSignatureStatuses([signature])).value[0];
+    if (st?.err) throw new Error(`The transaction failed on chain: ${JSON.stringify(st.err)}`);
+    if (st) return;
+    if (i % 10 === 9 && (await conn.getBlockHeight("processed")) > lastValidBlockHeight) {
+      throw new Error("The transaction expired before it landed. Press Continue to pick the throw up again.");
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
 /**
  * Sends a transaction the creator signed. It is only ever one this server
  * built (the caller matched its message hash), it is simulated with signature
  * checks first, and its signature is stored before it is broadcast, so a
  * crash in between can be picked up again.
+ *
+ * When the token and the pool transaction arrive together they are sent back
+ * to back: the token one is only waited on until the network has processed it
+ * (`quick`), and the pool one is checked against that newest state (`fresh`)
+ * and sent at once. The pool's address is fixed by the token, and anyone may
+ * create a pool at it once the token exists, so the time between the two is
+ * kept to about a block instead of however long a second approval takes.
  */
-async function relay(db: Db, conn: Connection, id: string, step: ThrowStep, tx: VersionedTransaction, lastValidBlockHeight: number): Promise<void> {
+async function relay(
+  db: Db, conn: Connection, id: string, step: ThrowStep, tx: VersionedTransaction, lastValidBlockHeight: number,
+  opts: { quick?: boolean; fresh?: boolean } = {},
+): Promise<void> {
   if (tx.signatures.some((s) => s.every((b) => b === 0))) throw new Error("The transaction is missing a signature. Approve it in your wallet and try again.");
   const signature = bs58.encode(tx.signatures[0]!);
   for (let attempt = 0; ; attempt++) {
-    const sim = await conn.simulateTransaction(tx, { sigVerify: true, commitment: "confirmed" });
+    const sim = await conn.simulateTransaction(tx, { sigVerify: true, commitment: opts.fresh ? "processed" : "confirmed" });
     if (!sim.value.err) break;
-    // The node answering may be a moment behind the one that confirmed the previous step.
-    if (attempt >= 3) throw simulationError(sim.value.err, sim.value.logs ?? []);
-    await new Promise((r) => setTimeout(r, 900));
+    // The node answering may be a moment behind the one that saw the previous step.
+    if (attempt >= (opts.fresh ? 8 : 3)) throw simulationError(sim.value.err, sim.value.logs ?? []);
+    await new Promise((r) => setTimeout(r, opts.fresh ? 250 : 900));
   }
   // Written down before it is sent, and only while this is still the transaction the draft expects: a pool
   // transaction that was rebuilt in the meantime carries another position, and must never be the one that lands.
@@ -235,8 +258,9 @@ async function relay(db: Db, conn: Connection, id: string, step: ThrowStep, tx: 
     [id, `${field}Sig`, signature, `${field}Msg`, messageHash(tx)]);
   if (!claimed.rows.length) throw new Error("This throw was prepared again in the meantime, so nothing was sent. Press Continue to pick it up.");
   await conn.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 5 });
-  await confirm(conn, signature, tx.message.recentBlockhash, lastValidBlockHeight);
-  await logTx(db, id, step === "mint" ? "placeholder_mint" : "pool_create", "confirmed", signature, {});
+  if (opts.quick) await processed(conn, signature, lastValidBlockHeight);
+  else await confirm(conn, signature, tx.message.recentBlockhash, lastValidBlockHeight);
+  await logTx(db, id, step === "mint" ? "placeholder_mint" : "pool_create", opts.quick ? "processed" : "confirmed", signature, {});
 }
 
 async function observeThrow(conn: Connection, a: { mint: PublicKey; pool: PublicKey; positionNft: PublicKey }): Promise<ObservedThrow> {
@@ -405,10 +429,14 @@ export async function submitThrow(db: Db, conn: Connection, cfg: Config, id: str
   const mintTx = byHash.get(c.mintMsg);
   const poolTx = byHash.get(c.poolMsg);
   if (!mintTx && !poolTx) throw new Error("These are not the transactions prepared for this throw. Press Continue to get the current one.");
+  // Both in hand: send them back to back, so the token exists without its pool for about one block.
+  const together = !!mintTx && !!poolTx;
+  let mintJustSent = false;
   if (mintTx && !(await conn.getAccountInfo(new PublicKey(l.placeholder_mint), "confirmed"))) {
-    await relay(db, conn, id, "mint", mintTx, c.mintLvbh);
+    await relay(db, conn, id, "mint", mintTx, c.mintLvbh, { quick: together });
+    mintJustSent = together;
   }
   if (!poolTx) return continueDraft(db, conn, cfg, await getLaunch(db, id));
-  if (!(await conn.getAccountInfo(new PublicKey(c.pool), "confirmed"))) await relay(db, conn, id, "pool", poolTx, c.poolLvbh);
+  if (!(await conn.getAccountInfo(new PublicKey(c.pool), "confirmed"))) await relay(db, conn, id, "pool", poolTx, c.poolLvbh, { fresh: mintJustSent });
   return activateThrow(db, conn, cfg, id);
 }

@@ -204,6 +204,9 @@ export function Docs() {
             <li><strong>The pool.</strong> The whole supply goes into a Meteora pool, and the pool's liquidity position is created in the name of the platform's treasury wallet. From the first second, only that wallet can withdraw what buyers pay in, never you. The same transaction posts your refund bond.</li>
           </ol>
           <p>
+            Your wallet asks you to approve both before either is sent, and they are then sent one right after the other.
+            The pool's address is fixed by the token, and on Meteora anyone can create a pool at it once the token exists,
+            so the token is left without its pool for about a second rather than for as long as a second approval takes.
             You pay the network costs for both (about 0.03 SOL) and the bond. {BRAND.name} never asks for your keys: it builds the two
             transactions, your wallet signs them, and it refuses to send anything that is not exactly what it built.
           </p>
@@ -344,6 +347,16 @@ export function Docs() {
             sandwiching a buyer who allowed high slippage, and that profit comes out of the pool. The reserve is there to
             absorb it. If losses ever exceeded the reserve, payouts halt until the gap is covered, which could delay refunds or, if
             the operator did not cover it, reduce them.
+          </p>
+          <h3>The pool is open to anyone</h3>
+          <p>
+            A throw's pool is an ordinary Meteora pool, and Meteora lets any wallet add its own liquidity to one. Someone who
+            does takes a share of every buy made while they are in the pool, and that share never reaches the treasury. The
+            watcher checks for this every few seconds. When it sees it, the throw is closed at once: buying on this site stops,
+            the treasury withdraws straight away, and every buyer is refunded in full if what was withdrawn plus the bond
+            covers it. If it does not, the throw is halted with the SOL in the treasury. It cannot be prevented, only caught
+            quickly, so buys made in the seconds before it is caught can leave refunds short, and anyone can end a throw early
+            this way.
           </p>
           <h3>Anyone can open a throw</h3>
           <p>Throws are opened by their creators, not vetted by {BRAND.name}. A coin's name, image and links can imitate something else. The refund protects what you paid if the target is missed; it does not make the coin a good one.</p>

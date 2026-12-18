@@ -4,7 +4,8 @@ import { SimulationFailed } from "../chain/send";
 import { lamportsToSol } from "../core/curve";
 import { big, type Db } from "../db/db";
 import {
-  abortLaunch, buildAirdropRun, buildRefundRun, buildSurplusRun, evaluateLaunch, EXPIRY_MARGIN_MS, finishIfDone, LaunchUnaffordable, markProposed,
+  abortLaunch, buildAirdropRun, buildRefundRun, buildSurplusRun, closeForOutsideLiquidity, evaluateLaunch, EXPIRY_MARGIN_MS, finishIfDone,
+  LaunchUnaffordable, markProposed,
   recordLaunch, settleWithdrawal,
 } from "../flows/flows";
 import { getLaunch, launchTotals, logTx, payableLedger, raiseFlag, refsOf, saveHoldings, setStatus } from "../ledger/ledger";
@@ -149,7 +150,20 @@ export class Settler {
       const actual = await this.chain.withdrawable(l);
       // One reading of the ledger for both the comparison and the record of it.
       const totals = await launchTotals(this.db, l.id);
-      if (abs(actual - totals.expectedWithdrawLamports) > defaultTolerance(totals.swapCount)) {
+      const differs = abs(actual - totals.expectedWithdrawLamports) > defaultTolerance(totals.swapCount);
+      // Someone else's liquidity in the pool explains a difference, and it grows with every further buy. Read fresh:
+      // the ledger read just above records it when it finds it in the pool's history.
+      let outside = !!refsOf(await getLaunch(this.db, l.id)).outside;
+      if (differs && !outside && (await this.chain.outsideLiquidity(l))) {
+        await closeForOutsideLiquidity(this.db, l.id, {});
+        outside = true;
+      }
+      if (differs && outside) {
+        // Nothing is gained by waiting: take the treasury's SOL out now. Whether it covers the refunds is decided
+        // after the withdrawal, and nothing is paid unless it does.
+        await this.note(l.id, "outside-liquidity",
+          `someone else's liquidity is in the pool; it holds ${lamportsToSol(actual, 9)} SOL for the treasury and the ledger expects ${lamportsToSol(totals.expectedWithdrawLamports, 9)}. Withdrawing now`);
+      } else if (differs) {
         // Usually a buy that landed a moment ago and is not in the ledger yet. Only a lasting difference is a real one.
         const n = await this.note(l.id, "pool-differs",
           `the pool holds ${lamportsToSol(actual, 9)} SOL for the treasury and the ledger expects ${lamportsToSol(totals.expectedWithdrawLamports, 9)}; checking again`);
@@ -164,8 +178,7 @@ export class Settler {
           this.log(`${l.id}: HALTED. The pool and the ledger still differ; nothing was withdrawn`);
         }
         return false;
-      }
-      if (!(await reconcile(this.db, l.id, "pre_withdrawal", actual, { totals })).ok) return false;
+      } else if (!(await reconcile(this.db, l.id, "pre_withdrawal", actual, { totals })).ok) return false;
       signature = await this.chain.withdraw(l);
     }
     // Buys can land right up to the withdrawal. The ledger must hold all of them before the two are compared.
@@ -190,7 +203,7 @@ export class Settler {
     const last = rec.rows[0];
     const detail = typeof last?.detail === "string" ? JSON.parse(last.detail) : last?.detail;
     if (!last?.ok || detail?.liabilities === undefined) {
-      if (!(await reconcile(this.db, l.id, "withdrawal", big(l.withdrawn_lamports), { checkRefundFunding: true })).ok) {
+      if (!(await reconcile(this.db, l.id, "withdrawal", big(l.withdrawn_lamports), { checkRefundFunding: true, knownShortfall: !!refsOf(l).outside })).ok) {
         this.log(`${l.id}: HALTED. The refunds are not fully funded`);
         return false;
       }

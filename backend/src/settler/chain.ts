@@ -1,5 +1,5 @@
 import { PublicKey } from "@solana/web3.js";
-import { fetchPool, positionWithdrawable } from "../chain/meteora";
+import { fetchPool, liquidityOwnership, positionWithdrawable } from "../chain/meteora";
 import type { Ctx } from "../operator/context";
 import { treasury } from "../operator/context";
 import {
@@ -50,6 +50,11 @@ export function liveChain(c: Ctx): SettleChain {
 
     async principal(l) {
       return (await fetchPool(c.conn, new PublicKey(l.pool))).principalLamports;
+    },
+
+    async outsideLiquidity(l) {
+      const own = await liquidityOwnership(c.conn, new PublicKey(l.pool), new PublicKey(l.position));
+      return own.pool !== own.ours;
     },
 
     holdings: (l) => holdingsOf(c, l),

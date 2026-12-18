@@ -1,7 +1,37 @@
-import { big, type Db } from "../db/db";
+import { big, type Db, type Queryable } from "../db/db";
 import { getLaunch, launchTotals, logTx, payableLedger, raiseFlag, refsOf, setStatus, type LaunchStatus, type PayableLedger } from "../ledger/ledger";
 import { latestPassing, reconcile, type ReconcileResult } from "../ledger/reconcile";
 import { airdropItems, buildRun, MIN_TRANSFER_LAMPORTS, refundItems, surplusItems, type PayoutRun } from "../payout/manifest";
+
+export const OUTSIDE_LIQUIDITY_REASON =
+  "Someone other than the treasury added liquidity to this throw's pool. They would take a share of every later buy, so the throw was closed early and switched to refunds.";
+
+/**
+ * Records that a throw's pool holds, or held, liquidity that is not the
+ * treasury's, and closes the throw if it is still open: no more buys through
+ * the site, and the settler withdraws at once instead of at the deadline.
+ * Whoever added it takes part of every buy made while they are in the pool,
+ * so every second the throw stays open costs its buyers. Returns true the
+ * first time it is recorded.
+ */
+export async function closeForOutsideLiquidity(
+  q: Queryable, launchId: string, seen: { owner?: string; signature?: string; poolLiquidity?: bigint; ourLiquidity?: bigint },
+): Promise<boolean> {
+  const outside = {
+    at: new Date().toISOString(), owner: seen.owner ?? null, signature: seen.signature ?? null,
+    poolLiquidity: seen.poolLiquidity?.toString() ?? null, ourLiquidity: seen.ourLiquidity?.toString() ?? null,
+  };
+  const first = await q.query(
+    `UPDATE launches SET refs = refs || $2::jsonb, updated_at=now() WHERE id=$1 AND refs->'outside' IS NULL RETURNING id`,
+    [launchId, JSON.stringify({ outside })]);
+  await raiseFlag(q, launchId, "outside_liquidity", seen.owner ?? null, seen.signature ?? null, {
+    note: "liquidity in this pool that does not belong to the treasury", ...outside,
+  });
+  if (!first.rows.length) return false;
+  const closed = await q.query(`UPDATE launches SET status='expired', updated_at=now() WHERE id=$1 AND status='live' RETURNING id`, [launchId]);
+  await logTx(q, launchId, "outside_liquidity", closed.rows.length ? "closed_early" : "recorded", seen.signature ?? null, outside);
+  return true;
+}
 
 /**
  * How long after the deadline a throw is left open before it may be expired.
@@ -85,7 +115,7 @@ export async function settleWithdrawal(
     await recordWithdrawal(db, launchId, withdrawn, signature);
     await logTx(db, launchId, "withdraw", "confirmed", signature, { lamports: withdrawn.toString(), ...detail });
   }
-  const rec = await reconcile(db, launchId, "withdrawal", withdrawn, { checkRefundFunding: l.status === "expired" });
+  const rec = await reconcile(db, launchId, "withdrawal", withdrawn, { checkRefundFunding: l.status === "expired", knownShortfall: !!refsOf(l).outside });
   if (rec.ok && l.status === "target_reached") await setStatus(db, launchId, ["target_reached"], "withdrawn");
   return rec;
 }

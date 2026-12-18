@@ -4,6 +4,8 @@ import { Addr, api, ApiError, CoinMark, Icon, Link, Meter, navigate, sol, usePol
 interface Signer {
   connect(): Promise<{ publicKey: { toString(): string } }>;
   signTransaction<T>(tx: T): Promise<T>;
+  /** One approval for several transactions. Most wallets have it; without it they are approved one by one. */
+  signAllTransactions?<T>(txs: T[]): Promise<T[]>;
 }
 
 interface Terms { targetLamports: string; bondLamports: string; durationMinutes: number; poolFeeBps: number }
@@ -79,18 +81,30 @@ export function Launch() {
     if (!busy) takeImage(e.dataTransfer.files[0]);
   };
 
-  /** Signs and hands back one transaction at a time until the throw is listed. */
+  /**
+   * Gets every transaction of the current step approved, then hands them back together. The token and the pool are
+   * approved before either is sent, so the server can send them back to back: nobody gets a pause between the two
+   * in which to create the pool first.
+   */
   const carry = async (signer: Signer, start: Progress) => {
     const { Buffer } = await import("buffer");
     (globalThis as { Buffer?: unknown }).Buffer ??= Buffer;
     const { VersionedTransaction } = await import("@solana/web3.js");
     let p = start;
     while (!p.done) {
-      const next = p.transactions[0]!;
-      setStage(next.step === "mint" ? "sign-mint" : "sign-pool");
-      const signed = await signer.signTransaction(VersionedTransaction.deserialize(Uint8Array.from(atob(next.transaction), (c) => c.charCodeAt(0))));
-      setStage(next.step === "mint" ? "send-mint" : "send-pool");
-      p = await api<Progress>(`/throws/${p.id}/submit`, post({ transactions: [Buffer.from(signed.serialize()).toString("base64")] }));
+      const steps = p.transactions.map((t) => t.step);
+      const txs = p.transactions.map((t) => VersionedTransaction.deserialize(Uint8Array.from(atob(t.transaction), (c) => c.charCodeAt(0))));
+      setStage(steps[0] === "mint" ? "sign-mint" : "sign-pool");
+      let signed: typeof txs = [];
+      if (txs.length > 1 && signer.signAllTransactions) signed = await signer.signAllTransactions(txs);
+      else {
+        for (let i = 0; i < txs.length; i++) {
+          if (i > 0) setStage("sign-pool");
+          signed.push(await signer.signTransaction(txs[i]!));
+        }
+      }
+      setStage(steps.includes("pool") ? "send-pool" : "send-mint");
+      p = await api<Progress>(`/throws/${p.id}/submit`, post({ transactions: signed.map((t) => Buffer.from(t.serialize()).toString("base64")) }));
     }
     localStorage.removeItem(DRAFT_KEY);
     setStage("listed");
@@ -141,10 +155,10 @@ export function Launch() {
   const state = (i: number) => (at > i ? "done" : at === i ? "now" : "todo");
   const label =
     stage === "preparing" ? "Preparing…"
-    : stage === "sign-mint" ? "Approve in your wallet (1 of 2)"
+    : stage === "sign-mint" ? "Approve the token and the pool in your wallet"
     : stage === "send-mint" ? "Creating the locked token…"
-    : stage === "sign-pool" ? "Approve in your wallet (2 of 2)"
-    : stage === "send-pool" ? "Creating the pool and checking it…"
+    : stage === "sign-pool" ? "Approve the pool in your wallet"
+    : stage === "send-pool" ? "Creating the token and its pool, then checking them…"
     : stage === "listed" ? "Opening your throw…"
     : wallet ? "Launch throw" : "Connect wallet and launch";
 

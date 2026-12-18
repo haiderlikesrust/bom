@@ -67,6 +67,18 @@ export async function fetchPool(conn: Connection, pool: PublicKey): Promise<Pool
   return { pool, state, principalLamports: toBig(principal), soldOut: state.sqrtPrice.gte(state.sqrtMaxPrice) };
 }
 
+/**
+ * The liquidity in the pool and how much of it is the treasury's position.
+ * A throw's pool is created with the treasury as its only liquidity provider
+ * and swaps never change liquidity, so the two are equal for as long as
+ * nobody else has added any.
+ */
+export async function liquidityOwnership(conn: Connection, pool: PublicKey, position: PublicKey): Promise<{ pool: bigint; ours: bigint }> {
+  const amm = new CpAmm(conn);
+  const [p, s] = await Promise.all([amm.fetchPoolState(pool), amm.fetchPositionState(position)]);
+  return { pool: toBig(p.liquidity), ours: toBig(s.unlockedLiquidity.add(s.vestedLiquidity).add(s.permanentLockedLiquidity)) };
+}
+
 /** What the treasury's position would return right now: its SOL liquidity plus unclaimed SOL fees. */
 export async function positionWithdrawable(conn: Connection, pool: PublicKey, position: PublicKey): Promise<{
   liquidityLamports: bigint; feeLamports: bigint; totalLamports: bigint; poolState: PoolState; positionState: PositionState;

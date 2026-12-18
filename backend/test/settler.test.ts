@@ -5,7 +5,7 @@ import { PUMP_REFERENCE } from "../src/core/curve";
 import { armFailpoint, disarmFailpoints } from "../src/core/failpoint";
 import type { Db } from "../src/db/db";
 import {
-  abortLaunch, AIRDROP_ACCOUNT_LAMPORTS, airdropRecipientLimit, evaluateLaunch, LAUNCH_RENT_LAMPORTS, launchSpendLimit, LaunchUnaffordable, recordLaunch,
+  abortLaunch, AIRDROP_ACCOUNT_LAMPORTS, airdropRecipientLimit, closeForOutsideLiquidity, evaluateLaunch, LAUNCH_RENT_LAMPORTS, launchSpendLimit, LaunchUnaffordable, recordLaunch,
 } from "../src/flows/flows";
 import { getLaunch, recordSwap, refsOf, walletLedger, type SwapRecord } from "../src/ledger/ledger";
 import type { PayoutExecutor } from "../src/payout/engine";
@@ -43,6 +43,10 @@ class FakeSettle implements SettleChain {
   readonly movedOut = new Map<string, bigint>();
   /** Addresses that cannot be sent SOL. */
   readonly programs = new Set<string>();
+  /** Someone else has liquidity in the pool right now. */
+  outside = false;
+  /** SOL that went to that someone instead of the treasury: the position returns this much less. */
+  leak = 0n;
   pumpCost = BUDGET.curveCostLamports + BUDGET.pumpFeeLamports;
   launchError: Error | null = null;
   inFlight = new Set<TreasuryTxKey>();
@@ -103,7 +107,11 @@ class FakeSettle implements SettleChain {
   }
 
   async withdrawable(): Promise<bigint> {
-    return this.pool.liquidityRemoved ? 0n : this.pool.principal + this.pool.lpFees;
+    return this.pool.liquidityRemoved ? 0n : this.pool.principal + this.pool.lpFees - this.leak;
+  }
+
+  async outsideLiquidity(): Promise<boolean> {
+    return this.outside;
   }
 
   async landed(_l: Launch, key: TreasuryTxKey): Promise<string | null> {
@@ -116,7 +124,7 @@ class FakeSettle implements SettleChain {
       this.beforeWithdraw?.();
       this.withdrawSends += 1;
       // Rounding inside the pool leaves a couple of lamports behind, when there is anything in it at all.
-      this.withdrawnLamports = this.pool.withdrawAll(this.pool.principal > 0n ? 2n : 0n);
+      this.withdrawnLamports = this.pool.withdrawAll(this.pool.principal > 0n ? 2n : 0n) - this.leak;
       this.sol += this.withdrawnLamports;
       this.sigs.set("withdrawTx", "withdraw-sig");
       this.crash("withdraw");
@@ -838,6 +846,91 @@ describe("settler: the launch and the refund never both happen", () => {
     expect(l.status).toBe("withdrawn");
     expect(refsOf(l).settler.step).toBe("error");
     w.chain.launchError = null;
+    expect((await w.settle()).status).toBe("complete");
+    await w.db.close();
+  });
+});
+
+describe("settler: someone else's liquidity in the pool", () => {
+  it("withdraws at once and refunds everyone in full when the bond covers what the outsider took", async () => {
+    const w = await world({ deadlinePassed: false });
+    const paid = await someBuyers(w);
+    // What the watcher does the moment it sees it: the throw is closed with most of its hour left.
+    expect(await closeForOutsideLiquidity(w.db, "test", { owner: "outsider", signature: "add-liquidity" })).toBe(true);
+    expect((await getLaunch(w.db, "test")).status).toBe("expired");
+    w.chain.leak = SOL / 20n;
+    await w.settler.tick(); // one pass, no ten-minute wait
+    expect(w.chain.withdrawSends).toBe(1);
+    const l = await w.settle();
+    expect(l.status).toBe("refunded");
+    expect(w.chain.paidSol).toEqual(paid);
+    const rec = await w.db.query<{ ok: boolean; detail: any }>(`SELECT ok, detail FROM reconciliations WHERE launch_id='test' AND kind='withdrawal' ORDER BY id DESC LIMIT 1`);
+    const detail = typeof rec.rows[0]!.detail === "string" ? JSON.parse(rec.rows[0]!.detail) : rec.rows[0]!.detail;
+    expect(rec.rows[0]!.ok).toBe(true);
+    expect(BigInt(detail.outsideLiquidityShortfall)).toBeGreaterThanOrEqual(SOL / 20n);
+    await w.db.close();
+  });
+
+  it("withdraws, then halts with the SOL in the treasury, when the gap is more than the bond covers", async () => {
+    const w = await world({ deadlinePassed: false });
+    await someBuyers(w);
+    await closeForOutsideLiquidity(w.db, "test", { owner: "outsider" });
+    w.chain.leak = SOL;
+    const l = await w.settle(4);
+    expect(l.status).toBe("halted");
+    expect(l.halted_reason).toMatch(/refund liabilities/);
+    expect(w.chain.withdrawSends).toBe(1);
+    expect(l.withdrawn_lamports).not.toBeNull();
+    expect(w.chain.chunkSends).toBe(0);
+    await w.db.close();
+  });
+
+  it("finds it by itself at the end of a throw the watcher did not flag", async () => {
+    const w = await world();
+    const paid = await someBuyers(w);
+    w.chain.outside = true;
+    w.chain.leak = SOL / 50n;
+    await w.settler.tick();
+    expect(w.chain.withdrawSends).toBe(1);
+    expect(refsOf(await getLaunch(w.db, "test")).outside).toBeTruthy();
+    const l = await w.settle();
+    expect(l.status).toBe("refunded");
+    expect(w.chain.paidSol).toEqual(paid);
+    await w.db.close();
+  });
+
+  it("still halts with nothing withdrawn when SOL is missing and nothing explains it", async () => {
+    const w = await world();
+    await someBuyers(w);
+    w.chain.leak = SOL / 50n;
+    await w.settler.tick();
+    w.clock.t += 11 * MINUTE;
+    const l = await w.settle(3);
+    expect(l.status).toBe("halted");
+    expect(w.chain.withdrawSends).toBe(0);
+    await w.db.close();
+  });
+
+  it("never excuses receiving more than the ledger expects", async () => {
+    const w = await world({ deadlinePassed: false });
+    await someBuyers(w);
+    await w.chain.buy("ghost", SOL, false);
+    w.chain.lost = true; // a buy the ledger never gets
+    await closeForOutsideLiquidity(w.db, "test", { owner: "outsider" });
+    const l = await w.settle(4);
+    expect(l.status).toBe("halted");
+    expect(l.halted_reason).toMatch(/ledger is missing swaps/);
+    expect(w.chain.chunkSends).toBe(0);
+    await w.db.close();
+  });
+
+  it("is recorded once, and leaves a throw that already reached its target on its path", async () => {
+    const w = await world({ deadlinePassed: false });
+    await fullThrow(w);
+    expect((await getLaunch(w.db, "test")).status).toBe("target_reached");
+    expect(await closeForOutsideLiquidity(w.db, "test", { owner: "outsider", signature: "s1" })).toBe(true);
+    expect(await closeForOutsideLiquidity(w.db, "test", { owner: "outsider", signature: "s2" })).toBe(false);
+    expect((await getLaunch(w.db, "test")).status).toBe("target_reached");
     expect((await w.settle()).status).toBe("complete");
     await w.db.close();
   });

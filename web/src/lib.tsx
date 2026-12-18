@@ -3,7 +3,7 @@ import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 // ------------------------------------------------------------------ API types
 
 export interface Launch {
-  id: string; name: string; symbol: string; cluster: string; status: string; haltedReason: string | null; abortedReason: string | null;
+  id: string; name: string; symbol: string; cluster: string; status: string; haltedReason: string | null; abortedReason: string | null; closedEarlyReason?: string | null;
   deadline: string; createdAt: string; targetLamports: string; selloutLamports: string; poolFeeBps: number;
   reserveLamports: string; description: string; website: string | null; xUrl: string | null; image: string | null; creator: string | null;
   raisedLamports: string; paidLamports: string; buyers: number; swaps: number; frozenAccounts: number;

@@ -4,7 +4,8 @@ import cors from "@fastify/cors";
 import fastifyStatic from "@fastify/static";
 import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
-import { buildBuyInstructions } from "../chain/meteora";
+import { buildBuyInstructions, liquidityOwnership } from "../chain/meteora";
+import { OUTSIDE_LIQUIDITY_REASON } from "../flows/flows";
 import type { Config } from "../core/config";
 import { big, type Db } from "../db/db";
 import { getLaunch, launchTotals, walletLedger, refsOf } from "../ledger/ledger";
@@ -31,6 +32,7 @@ async function summary(db: Db, id: string) {
   return {
     id: l.id, name: l.name, symbol: l.symbol, cluster: l.cluster, status: l.status, haltedReason: l.halted_reason,
     abortedReason: ((typeof l.refs === "string" ? JSON.parse(l.refs) : l.refs) ?? {}).aborted ?? null,
+    closedEarlyReason: refsOf(l).outside ? OUTSIDE_LIQUIDITY_REASON : null,
     deadline: new Date(l.deadline).toISOString(), createdAt: new Date(l.created_at).toISOString(),
     targetLamports: l.target_lamports, selloutLamports: l.sellout_lamports, poolFeeBps: l.pool_fee_bps,
     reserveLamports: l.reserve_lamports,
@@ -280,6 +282,12 @@ export async function buildServer(db: Db, cfg: Config, conn?: Connection): Promi
     const buyer = new PublicKey(String(req.body?.wallet));
     const lamports = BigInt(String(req.body?.lamports));
     if (lamports < 1_000_000n) throw new Error("minimum buy is 0.001 SOL");
+    if (refsOf(l).outside) throw new Error("this throw has been closed and is being refunded");
+    if (l.position) {
+      // A buy into a pool someone else has liquidity in would hand them part of the buyer's SOL.
+      const own = await liquidityOwnership(conn, new PublicKey(l.pool), new PublicKey(l.position));
+      if (own.pool !== own.ours) throw new Error("buying is paused: this pool holds liquidity that is not the throw's, and the throw is being closed");
+    }
     const b = await buildBuyInstructions(conn, { pool: new PublicKey(l.pool), buyer, lamports, slippageBps: cfg.BUY_SLIPPAGE_BPS });
     const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
     const msg = new TransactionMessage({ payerKey: buyer, recentBlockhash: blockhash, instructions: b.instructions }).compileToV0Message();

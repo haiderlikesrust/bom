@@ -1,19 +1,24 @@
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { Connection, PublicKey, type Keypair } from "@solana/web3.js";
 import type { Db } from "../db/db";
-import { fetchPool } from "../chain/meteora";
+import { fetchPool, liquidityOwnership } from "../chain/meteora";
 import { decodeTokenAccount, freezeIx, listTokenAccounts } from "../chain/token";
 import { submit } from "../chain/send";
-import { evaluateLaunch, EXPIRY_MARGIN_MS } from "../flows/flows";
+import { closeForOutsideLiquidity, evaluateLaunch, EXPIRY_MARGIN_MS } from "../flows/flows";
 import { getLaunch, logTx, raiseFlag, recordSwap, refsOf, walletLedger } from "../ledger/ledger";
-import { flattenTransaction, parseSwaps } from "./parse";
+import { flattenTransaction, parseOutsideLiquidity, parseSwaps } from "./parse";
 
 export interface WatcherOpts {
   pollIntervalMs: number;
   sweepIntervalMs: number;
   priorityMicroLamports: number;
   log?: (msg: string) => void;
+  /** The pool's liquidity and the treasury's share of it. Read from the chain unless a test supplies it. */
+  readLiquidity?: () => Promise<{ pool: bigint; ours: bigint }>;
 }
+
+/** The pool is not checked for outside liquidity more often than this. */
+const LIQUIDITY_CHECK_MS = 2_000;
 
 const FREEZE_BATCH = 10;
 /** Freeze transactions sent side by side: a burst of buyers is not queued behind one slow confirmation. */
@@ -32,6 +37,9 @@ const FREEZING_STATES = ["live", "target_reached", "expired", "halted"];
 export class Watcher {
   private pool!: PublicKey;
   private mint!: PublicKey;
+  /** The treasury's liquidity position, when the throw records one. */
+  private position: PublicKey | null = null;
+  private liquidityCheckedAt = 0;
   private timers: NodeJS.Timeout[] = [];
   private subs: (() => Promise<void>)[] = [];
   private busy = false;
@@ -53,6 +61,7 @@ export class Watcher {
     if (!l.pool || !l.placeholder_mint) throw new Error(`launch ${this.launchId} has no pool yet`);
     this.pool = new PublicKey(l.pool);
     this.mint = new PublicKey(l.placeholder_mint);
+    this.position = l.position ? new PublicKey(l.position) : null;
     if (this.freezer && l.freezer && l.freezer !== this.freezer.publicKey.toBase58()) {
       throw new Error("FREEZER_KEYPAIR does not match the launch's freeze authority");
     }
@@ -96,16 +105,25 @@ export class Watcher {
       for (let j = 0; j < window.length; j++) {
         const s = window[j]!;
         let swaps: ReturnType<typeof parseSwaps> = [];
+        let outside: ReturnType<typeof parseOutsideLiquidity> = [];
         let slot = 0;
         if (!s.err) {
           const tx = txs[j];
           // Not available yet, or served without its details: stop here without moving the cursor, and retry on the next poll.
           if (!tx || !tx.meta) { complete = false; break; }
           slot = tx.slot;
-          swaps = parseSwaps(flattenTransaction(s.signature, tx), this.pool.toBase58(), this.mint.toBase58());
+          const flat = flattenTransaction(s.signature, tx);
+          swaps = parseSwaps(flat, this.pool.toBase58(), this.mint.toBase58());
+          if (this.position) outside = parseOutsideLiquidity(flat, this.pool.toBase58(), this.position.toBase58());
         }
         const closes = !s.err && s.signature === withdrawal;
         await this.db.tx(async (q) => {
+          // Seen in the pool's history even if it was added and taken out again between two checks of the pool itself.
+          for (const o of outside) {
+            if (await closeForOutsideLiquidity(q, this.launchId, { owner: o.owner, signature: s.signature })) {
+              this.log(`OUTSIDE LIQUIDITY from ${o.owner} in ${s.signature}: closing the throw`);
+            }
+          }
           for (const sw of swaps) {
             if (await recordSwap(q, this.launchId, sw)) added++;
             if (!sw.attributed) {
@@ -130,6 +148,29 @@ export class Watcher {
     if (added) this.log(`ledger +${added} swap(s)`);
     this.atHead = complete;
     return added;
+  }
+
+  /**
+   * Compares the pool's liquidity with the treasury's position. Any difference means someone else is in the pool,
+   * and the throw is closed (see closeForOutsideLiquidity). Read twice, so one inconsistent answer from a node
+   * cannot close a healthy throw. Returns true when it closed or flagged the throw.
+   */
+  async checkOutsideLiquidity(): Promise<boolean> {
+    if (!this.position && !this.opts.readLiquidity) return false;
+    if (Date.now() - this.liquidityCheckedAt < LIQUIDITY_CHECK_MS) return false;
+    const l = await getLaunch(this.db, this.launchId);
+    const refs = refsOf(l);
+    // Only while buys can still land. Once the treasury is withdrawing, the two differ for a moment by design.
+    if (!["live", "target_reached"].includes(l.status) || l.withdrawn_lamports !== null || refs.withdrawTx || refs.outside) return false;
+    this.liquidityCheckedAt = Date.now();
+    const read = this.opts.readLiquidity ?? (() => liquidityOwnership(this.conn, this.pool, this.position!));
+    const a = await read();
+    if (a.pool === a.ours) return false;
+    const b = await read();
+    if (b.pool === b.ours) return false;
+    const first = await closeForOutsideLiquidity(this.db, this.launchId, { poolLiquidity: b.pool, ourLiquidity: b.ours });
+    if (first) this.log(`OUTSIDE LIQUIDITY: the pool holds ${b.pool}, the treasury's position ${b.ours}. Closing the throw`);
+    return first;
   }
 
   private async noteAccount(address: string, owner: string, slot: number | null): Promise<void> {
@@ -245,6 +286,7 @@ export class Watcher {
       const startedAt = Date.now();
       await this.pollLedger();
       const read = this.atHead;
+      await this.checkOutsideLiquidity().catch((e) => this.log(`liquidity check failed: ${(e as Error).message.split("\n")[0]}`));
       await this.freezePending();
       // The throw's fate is only decided on a ledger that was read to the end, and it is only expired once every
       // buy from before the deadline has had time to appear in the pool's history.
